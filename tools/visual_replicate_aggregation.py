@@ -13,7 +13,7 @@ _DESIGN_CUE_GROUPS = {
     "controls": ("button", "rectangular control", "boxy control", "navigation control", "small controls", "small buttons", "small navigation"),
     "ornamentation": ("gold accent", "gradient", "border", "shadow", "texture", "ornament"),
     "layout": ("spacing", "hierarchy", "layout", "grid", "clutter", "density", "fixed-width", "fixed width", "narrow column", "unused margin", "unused margins", "unused gutter", "empty margin", "empty margins", "broad margins", "unused space", "viewport use"),
-    "readability": ("low contrast", "small text", "small controls", "dense copy", "dense text", "dense content", "long paragraphs", "scanability", "legibility"),
+    "readability": ("low contrast", "small text", "dense copy", "dense text", "dense content", "long paragraphs", "scanability", "legibility"),
     "imagery": ("low-resolution", "low resolution", "dated graphics", "pixelated", "poor crop", "stretched image", "image quality"),
 }
 _DESIGN_AREAS = (
