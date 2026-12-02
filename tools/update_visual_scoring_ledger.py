@@ -19,8 +19,14 @@ from visual_replicate_aggregation import (choose_aggregate_values,
 from location_format import format_location
 try:
     from .contact_formatting import normalize_phone
+    from .visual_review_replicate_store import assessment_key as replicate_assessment_key
+    from .visual_review_replicate_store import capture_fingerprint
+    from .visual_review_replicate_store import save_successful_replicate
 except ImportError:
     from contact_formatting import normalize_phone
+    from visual_review_replicate_store import assessment_key as replicate_assessment_key
+    from visual_review_replicate_store import capture_fingerprint
+    from visual_review_replicate_store import save_successful_replicate
 
 
 FACTORS = (
@@ -109,7 +115,13 @@ def apply_event(repo: Path, event: dict) -> dict:
     website_url = str(context["website_url"])
     key = canonical_key(website_url)
     provider = event["provider"]
-    assessment_key = f"{event['review_run_id']}:{event['source_run_key']}:{event['source_run_id']}:{key}"
+    assessment_key = replicate_assessment_key(
+        provider=provider,
+        context=context,
+        source_run_key=event["source_run_key"],
+        source_run_id=event["source_run_id"],
+        capture_hash=event["capture_fingerprint"],
+    )
     row = rows.get(key, {field: "" for field in MASTER_FIELDS})
     if row.get("assessment_key") != assessment_key:
         row = {field: "" for field in MASTER_FIELDS}
@@ -149,9 +161,22 @@ def apply_event(repo: Path, event: dict) -> dict:
                    and result.get("status") == "passed" and isinstance(review, dict)
                    and isinstance(raw_score, int) and not isinstance(raw_score, bool)
                    and 0 <= raw_score <= 100
+                   and review.get("candidate_id") == candidate_id
                    and review.get("scorecard_validation_status") == "valid"
                    and review.get("site_outcome") in {"pass", "medium", "high"})
     if valid_score:
+        save_successful_replicate(
+            repo,
+            assessment_id=assessment_key,
+            provider=provider,
+            candidate_id=candidate_id,
+            source_run_key=event["source_run_key"],
+            source_run_id=event["source_run_id"],
+            capture_hash=event["capture_fingerprint"],
+            replicate=index,
+            result=result,
+            attempt_status=event["attempt_status"],
+        )
         row[f"replicate_{index}_status"] = "passed"
         row[f"replicate_{index}_score"] = str(raw_score)
         calibration = review.get("score_calibration") or {}
@@ -283,7 +308,10 @@ def commit_update(repo: Path, branch: str, event: dict) -> dict:
                 raise RuntimeError(f"Could not refresh private scoring branch: {fetched.stderr.strip()}")
             git(repo, "reset", "--hard", "FETCH_HEAD")
         update = apply_event(repo, event)
-        git(repo, "add", "--", "scores/SCORING_MASTER.csv", "scores/HIGH_MEDIUM_CANDIDATES.csv")
+        paths = ["scores/SCORING_MASTER.csv", "scores/HIGH_MEDIUM_CANDIDATES.csv"]
+        if (repo / "scores" / "visual_review_replicates").is_dir():
+            paths.append("scores/visual_review_replicates")
+        git(repo, "add", "--", *paths)
         staged = git(repo, "diff", "--cached", "--quiet", check=False)
         if staged.returncode == 0:
             break
@@ -307,6 +335,8 @@ def main() -> int:
     parser.add_argument("--branch", required=True)
     parser.add_argument("--provider", choices=("ChatGPT", "Duck.ai"), required=True)
     parser.add_argument("--candidate-context", type=Path, required=True)
+    parser.add_argument("--capture-directory", type=Path, required=True,
+                        help="Directory containing the exact four validated screenshots used for this replicate")
     parser.add_argument("--result", type=Path)
     parser.add_argument("--attempt-status", type=Path, required=True)
     parser.add_argument("--replicate", type=int, choices=REPLICATES, required=True)
@@ -347,6 +377,7 @@ def main() -> int:
         event = {
             "provider": args.provider,
             "context": context,
+            "capture_fingerprint": capture_fingerprint(args.capture_directory),
             "attempt_status": status,
             "result": result,
             "replicate": args.replicate,

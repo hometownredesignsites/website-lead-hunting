@@ -299,15 +299,58 @@ jobs:
         shell: bash
         env:
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
+          RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
           PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
         run: |
           REVIEW_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID"
           ATTEMPT_ROOT="$REVIEW_DIR/attempts"
           mkdir -p "$ATTEMPT_ROOT"
+          restore_args=()
+          if [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
+            restore_args+=(--force-fresh)
+          fi
+          python tools/restore_visual_review_replicates.py \
+            --private-repo private-scoring \
+            --provider ChatGPT \
+            --candidate-context "$REVIEW_DIR/website-review/candidate-context.json" \
+            --source-run-key "$REVIEW_RUN_KEY" \
+            --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+            --capture-directory "$REVIEW_DIR/website-review" \
+            --attempt-root "$ATTEMPT_ROOT" \
+            "${restore_args[@]}"
+
+          update_scoring_ledger() {
+            local replicate="$1"
+            python tools/update_visual_scoring_ledger.py \
+              --private-repo private-scoring \
+              --branch git-chatgpt \
+              --provider ChatGPT \
+              --candidate-context "$REVIEW_DIR/website-review/candidate-context.json" \
+              --capture-directory "$REVIEW_DIR/website-review" \
+              --source-candidate-ledger "private-scoring/runs/$REVIEW_RUN_KEY/CANDIDATE_LEDGER.jsonl" \
+              --result "$ATTEMPT_ROOT/$replicate/review-result.json" \
+              --attempt-status "$ATTEMPT_ROOT/$replicate/attempt-status.json" \
+              --replicate "$replicate" \
+              --source-run-key "$REVIEW_RUN_KEY" \
+              --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+              --review-run-id "$GITHUB_RUN_ID" \
+              --actions-run-url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          }
+
           MAX_REPLICATE_RETRIES=2
           for replicate in 1 2 3; do
             ATTEMPT_DIR="$ATTEMPT_ROOT/$replicate"
             mkdir -p "$ATTEMPT_DIR/sessions"
+            if [[ -f "$ATTEMPT_DIR/attempt-status.json" ]] && \
+               [[ "$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("status", ""))' "$ATTEMPT_DIR/attempt-status.json")" == "passed" ]]; then
+              echo "Reusing validated replicate $replicate from an earlier workflow run."
+              if ! update_scoring_ledger "$replicate"; then
+                echo "Scoring ledger update failed for reused replicate $replicate; the assessment will continue." >&2
+              fi
+              continue
+            fi
             terminal_status=""
             for session_attempt in 1 2 3; do
               SESSION_DIR="$ATTEMPT_DIR/sessions/$session_attempt"
@@ -385,19 +428,7 @@ jobs:
               fi
               echo "Replicate $replicate failed recoverably; starting fresh session retry $((session_attempt + 1))/$((MAX_REPLICATE_RETRIES + 1))."
             done
-            if ! python tools/update_visual_scoring_ledger.py \
-              --private-repo private-scoring \
-              --branch git-chatgpt \
-              --provider ChatGPT \
-              --candidate-context "$REVIEW_DIR/website-review/candidate-context.json" \
-              --source-candidate-ledger "private-scoring/runs/${{ needs.plan.outputs.run_key }}/CANDIDATE_LEDGER.jsonl" \
-              --result "$ATTEMPT_DIR/review-result.json" \
-              --attempt-status "$ATTEMPT_DIR/attempt-status.json" \
-              --replicate "$replicate" \
-              --source-run-key "${{ needs.plan.outputs.run_key }}" \
-              --source-run-id "${{ needs.plan.outputs.source_run_id }}" \
-              --review-run-id "$GITHUB_RUN_ID" \
-              --actions-run-url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; then
+            if ! update_scoring_ledger "$replicate"; then
               echo "Scoring ledger update failed for replicate $replicate; the assessment will continue and diagnostics remain in the candidate artifact." >&2
             fi
           done
