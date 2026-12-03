@@ -147,6 +147,12 @@ The current public branch no longer stores run records or configuration; they ar
 
 **Actions → Capture human-review calibration sites** can capture all configured human-High targets or one explicitly selected site. For a one-site capture, the workflow looks up the private human-review CSV by website host when the site is labeled Medium or Pass, records the matching human label and note in the private run record, and keeps that label out of the ChatGPT prompt. Use the resulting run key and capture-workflow run ID in **Actions → ChatGPT visual review batch** to score that site.
 
+### Optional Jev second-opinion scoring
+
+The visual-review workflow exposes the `SkipJevOnHigh` Boolean input (default `true`). When enabled, a valid High result from all three ChatGPT replicates skips Jev. For ChatGPT Pass, Medium, or any other non-High outcome, Jev runs three independent assessments and its arithmetic mean, rounded half up, becomes the final score and verdict. Set the input to `false` to run Jev even after a ChatGPT High. The existing High threshold remains 75. The ChatGPT aggregate and Jev replicate details are both retained in the final review record; Jev scores are also written to the separate private `JEV_SCORING_MASTER.csv` and `JEV_HIGH_MEDIUM_CANDIDATES.csv` ledgers.
+
+Jev receives the same four validated desktop/mobile top and mid screenshots as ChatGPT, plus desktop and mobile bottom-of-page crops from the full-page source captures. The six images are resized to the API limits before submission. Configure the repository Actions secret `JEVMODEL_API_KEY` before running a batch that may use Jev; it is not needed when every candidate is skipped as ChatGPT High. A Jev request or scorecard failure is recorded as retry-needed and does not fall back to the ChatGPT verdict. TypeSafe currently labels image input experimental, so treat the first comparison batches as calibration evidence and inspect disagreements.
+
 The current review and checkpoint path was verified by [GitHub Actions visual review run #7](https://github.com/hometownredesignsites/website-lead-hunting/actions/runs/41565515143): one candidate received a validated scorecard, the merge job committed it, and the job summary reported candidate outcome counts. Screenshots remain only in the short-lived Actions artifact.
 
 ## Recent live validation
