@@ -478,7 +478,7 @@ jobs:
         if: steps.prepare.outcome == 'success' && steps.validate_scroll.outcome == 'success'
         continue-on-error: true
         env:
-          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           SKIP_NIM_ON_HIGH: ${{ inputs.SkipNimOnHigh }}
