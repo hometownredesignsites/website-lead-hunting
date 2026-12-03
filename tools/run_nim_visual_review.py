@@ -14,6 +14,40 @@ from prepare_chatgpt_visual_review import load_candidate
 from prepare_nim_supplemental_screenshots import prepare as prepare_bottom_views
 from visual_factor_scoring import ASSESSMENT_VERSION
 
+NIM_CHATGPT_SCORE_BAND = 10
+
+
+def align_nim_score(nim_score: int, chatgpt_score: int | None,
+                    chatgpt_verdict: str | None) -> dict:
+    """Keep the NIM result close to ChatGPT and preserve a ChatGPT Medium floor."""
+    if not isinstance(chatgpt_score, int) or isinstance(chatgpt_score, bool):
+        return {
+            "applied": False,
+            "raw_nim_score": nim_score,
+            "final_score": nim_score,
+            "final_verdict": "pass" if nim_score < 50 else "medium" if nim_score < 75 else "high",
+            "reason": "ChatGPT did not provide a valid aggregate score; NIM score is used as returned.",
+        }
+
+    lower = max(0, chatgpt_score - NIM_CHATGPT_SCORE_BAND)
+    upper = min(100, chatgpt_score + NIM_CHATGPT_SCORE_BAND)
+    aligned_score = min(upper, max(lower, nim_score))
+    medium_floor_applied = chatgpt_verdict == "medium" and aligned_score < 50
+    final_score = max(50, aligned_score) if chatgpt_verdict == "medium" else aligned_score
+    final_verdict = "pass" if final_score < 50 else "medium" if final_score < 75 else "high"
+    return {
+        "applied": True,
+        "raw_nim_score": nim_score,
+        "chatgpt_score": chatgpt_score,
+        "chatgpt_verdict": chatgpt_verdict,
+        "allowed_score_range": [lower, upper],
+        "score_band": NIM_CHATGPT_SCORE_BAND,
+        "medium_floor_applied": medium_floor_applied,
+        "final_score": final_score,
+        "final_verdict": final_verdict,
+        "reason": "The final NIM score is kept within 10 points of ChatGPT; a ChatGPT Medium result cannot be lowered below 50.",
+    }
+
 
 def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     review = result.get("review")
@@ -80,6 +114,10 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         nim["candidate_id"] = candidate_id
         nim["chatgpt_score"] = review.get("visual_opportunity_score")
         nim["chatgpt_verdict"] = review.get("site_outcome")
+        alignment = align_nim_score(
+            nim["score"], nim["chatgpt_score"], nim["chatgpt_verdict"]
+        )
+        nim["score_alignment"] = alignment
         (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         replicate_dir = review_dir / "nim-replicates"
         for item in nim["replicates"]:
@@ -130,9 +168,10 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         }
         review["candidate_id"] = candidate_id
         review["nim_assessment"] = nim
-        review["visual_opportunity_score"] = nim["score"]
-        review["visual_verdict"] = nim["verdict"]
-        review["site_outcome"] = nim["verdict"]
+        review["nim_score_alignment"] = alignment
+        review["visual_opportunity_score"] = alignment["final_score"]
+        review["visual_verdict"] = alignment["final_verdict"]
+        review["site_outcome"] = alignment["final_verdict"]
         review["final_scoring_provider"] = "NIM"
         nim_reviews = []
         for item in nim["replicates"]:
@@ -179,10 +218,14 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         }
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "NIM replicate scores and factor points use arithmetic means rounded half up; no disagreement override is applied.",
+            "method": "NIM replicate scores and factor points use arithmetic means rounded half up. The final NIM score is clamped to within 10 points of the ChatGPT aggregate; if ChatGPT rated the site Medium, the final score cannot be below 50.",
             "factor_points": {key: {"points": value} for key, value in factor_means.items()},
             "factor_points_mean": factor_means,
             "factor_points_applied": factor_means,
+            "raw_nim_score": nim["score"],
+            "chatgpt_score": nim.get("chatgpt_score"),
+            "final_score_applied": alignment["final_score"],
+            "nim_chatgpt_alignment": alignment,
             "stale_copyright_points_mean": statistics.mean(
                 item["scoring"].get("stale_copyright_points", 0) for item in nim["replicates"]
             ),
@@ -197,10 +240,11 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         result.update({"status": "passed", "review_execution_status": "completed",
                        "replicate_count_required": 3, "replicates_completed": 3,
                        "replicate_statuses": ["passed", "passed", "passed"],
-                       "site_outcome": nim["verdict"],
+                       "site_outcome": alignment["final_verdict"],
                        "scorecard_validation_status": "valid", "review": review, "errors": []})
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": "passed", "nim_status": "completed", "score": nim["score"], "verdict": nim["verdict"]}
+        outcome = {"status": "passed", "nim_status": "completed",
+                   "score": alignment["final_score"], "verdict": alignment["final_verdict"]}
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
     envelope.update({"status": outcome["status"], "nim_status": outcome["nim_status"],
