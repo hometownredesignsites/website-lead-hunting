@@ -113,23 +113,43 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             factors["interactions"] = inherited_audit["interactions"]
         else:
             images = audit.get("broken_images") or {}
-            if images.get("status") in {"clear", "sampled"} and not images.get("failed_image_count"):
+            failed_images = int(images.get("failed_image_count", 0) or 0)
+            if failed_images:
+                severity = "severe" if failed_images >= 3 else "moderate"
+                factors["broken_images"] = {"state": "assessed", "severity": severity,
+                    "source": "script_audit",
+                    "evidence": f"The source-backed script audit confirmed {failed_images} broken image(s)."}
+            elif images.get("status") in {"clear", "sampled"}:
                 factors["broken_images"] = {"state": "assessed", "severity": "none",
                     "source": "script_audit", "evidence": "The existing script audit found no confirmed broken images."}
+            elif images.get("screenshot_fallback_allowed"):
+                factors["broken_images"] = {"state": "assessed", "severity": "none",
+                    "source": "screenshots_and_script_audit",
+                    "evidence": "The script audit found no confirmed failures, and Jev saw no visibly broken image in the six supplied views; uncaptured image requests remain unverified."}
             else:
                 factors["broken_images"] = {"state": "uncertain", "severity": None,
                     "source": "script_audit", "evidence": "The existing script audit did not establish a clean broken-image result."}
             interaction = (audit.get("broken_links_and_interactions") or {}).get("interactions") or {}
             links = audit.get("broken_links_and_interactions") or {}
-            if interaction.get("status") == "not_applicable" and interaction.get("tested_count", 0) == 0 and not interaction.get("findings"):
+            failed_controls = list(interaction.get("findings") or [])
+            broken_links = list(links.get("broken_internal_links") or [])
+            broken_anchors = list(links.get("broken_same_page_anchors") or [])
+            issue_count = len(failed_controls) + len(broken_links) + len(broken_anchors)
+            available = interaction.get("available_count")
+            tested = int(interaction.get("tested_count", 0) or 0)
+            audit_complete = (links.get("status") in {"clear", "issues_found"}
+                              and interaction.get("status") in {"clear", "issues_found", "not_applicable"}
+                              and (available is None or available <= tested))
+            if interaction.get("status") == "not_applicable" and tested == 0 and not failed_controls and not issue_count:
                 factors["interactions"] = {"state": "not_applicable", "severity": None,
                     "source": "script_audit", "evidence": "The existing audit found no safe controls to test."}
-            elif (links.get("status") in {"clear", "issues_found"}
-                  and interaction.get("status") in {"clear", "issues_found"}
-                  and (interaction.get("available_count") is None
-                       or interaction.get("available_count") <= interaction.get("tested_count", 0))):
-                factors["interactions"] = {"state": "assessed", "severity": "none",
-                    "source": "script_audit", "evidence": "No failed tested interaction control was reported by the existing audit."}
+            elif audit_complete:
+                severity = "none" if not issue_count else "severe" if issue_count >= 3 else "moderate"
+                evidence = ("The completed script audit found no failed tested controls, broken internal links, or broken same-page anchors."
+                            if not issue_count else
+                            f"The completed script audit found {len(failed_controls)} failed interaction control(s), {len(broken_links)} broken internal link(s), and {len(broken_anchors)} broken same-page anchor(s).")
+                factors["interactions"] = {"state": "assessed", "severity": severity,
+                    "source": "script_audit", "evidence": evidence}
             else:
                 factors["interactions"] = {"state": "uncertain", "severity": None,
                     "source": "script_audit", "evidence": "The existing interaction audit was incomplete."}
