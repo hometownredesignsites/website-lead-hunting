@@ -28,7 +28,9 @@ def website_key(website_url: str) -> str:
 
 def capture_fingerprint(capture_directory: Path) -> str:
     digest = hashlib.sha256()
-    for filename in CAPTURE_FILES:
+    optional = ("desktop_bottom.jpg", "mobile_bottom.jpg")
+    filenames = (*CAPTURE_FILES, *(name for name in optional if (capture_directory / name).is_file()))
+    for filename in filenames:
         path = capture_directory / filename
         if not path.is_file():
             raise ValueError(f"Required visual-review capture is missing: {path}")
