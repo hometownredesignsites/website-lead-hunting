@@ -473,9 +473,9 @@ jobs:
               output.write(f"status={envelope['status']}\n")
           PY
 
-      - name: Run Jev when ChatGPT is not High
+      - name: Run Jev after validated screenshot review
         id: jev
-        if: steps.review.outputs.status == 'passed'
+        if: steps.prepare.outcome == 'success' && steps.validate_scroll.outcome == 'success'
         continue-on-error: true
         env:
           JEVMODEL_API_KEY: ${{ secrets.JEVMODEL_API_KEY }}
