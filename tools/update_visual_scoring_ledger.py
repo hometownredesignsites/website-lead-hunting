@@ -106,7 +106,7 @@ def serialize_points(points: dict[str, float]) -> str:
 def apply_event(repo: Path, event: dict) -> dict:
     scores_dir = repo / "scores"
     scores_dir.mkdir(parents=True, exist_ok=True)
-    prefix = "JEV_" if event["provider"] == "Jev" else ""
+    prefix = f"{event['provider'].upper()}_" if event["provider"] in {"Jev", "NIM"} else ""
     master_path = scores_dir / f"{prefix}SCORING_MASTER.csv"
     high_medium_path = scores_dir / f"{prefix}HIGH_MEDIUM_CANDIDATES.csv"
     rows = load_rows(master_path)
@@ -209,8 +209,10 @@ def apply_event(repo: Path, event: dict) -> dict:
             {"score": int(exact + 0.5), "range": max(scores) - min(scores),
              "method": "jev_arithmetic_mean_rounded_half_up",
              "disagreement_review_required": False, "override_applied": False}
-            if provider == "Jev" else choose_aggregate_values(scores, highest_evidence_supported)
+            if provider in {"Jev", "NIM"} else choose_aggregate_values(scores, highest_evidence_supported)
         )
+        if provider in {"Jev", "NIM"}:
+            aggregation["method"] = f"{provider.lower()}_arithmetic_mean_rounded_half_up"
         score = aggregation["score"]
         row["average_score_exact"] = f"{exact:.2f}"
         row["score"] = str(score)
@@ -339,10 +341,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--private-repo", type=Path, required=True)
     parser.add_argument("--branch", required=True)
-    parser.add_argument("--provider", choices=("ChatGPT", "Duck.ai", "Jev"), required=True)
+    parser.add_argument("--provider", choices=("ChatGPT", "Duck.ai", "Jev", "NIM"), required=True)
     parser.add_argument("--candidate-context", type=Path, required=True)
     parser.add_argument("--capture-directory", type=Path, required=True,
-                        help="Directory containing the exact validated screenshots used for this replicate; Jev may include bottom views")
+                        help="Directory containing the exact validated screenshots used for this replicate; NIM may include bottom views")
     parser.add_argument("--result", type=Path)
     parser.add_argument("--attempt-status", type=Path, required=True)
     parser.add_argument("--replicate", type=int, choices=REPLICATES, required=True)

@@ -37,6 +37,7 @@ _GENERIC_ONLY = (
     "looks dated", "feels dated", "looks old", "feels old", "dated design",
     "outdated design", "not modern", "poor design",
 )
+_DATEDNESS_MARKERS = ("dated", "outdated", "old-fashioned", "old fashioned", "visibly old")
 
 
 def factor_points_for(review: dict[str, Any]) -> dict[str, int]:
@@ -73,9 +74,10 @@ def has_specific_scored_factor_evidence(review: dict[str, Any]) -> bool:
                 for cues in _DESIGN_CUE_GROUPS.values()
             )
             matched_areas = sum(area in normalized for area in _DESIGN_AREAS)
-            # A dated-design override needs more than a taste judgment: multiple
-            # observable patterns must recur across at least two page areas.
-            if matched_groups < 2 or matched_areas < 2:
+            # A high design-freshness score needs more than a taste judgment:
+            # multiple observable dated patterns must recur across areas.
+            datedness_is_explicit = any(marker in normalized for marker in _DATEDNESS_MARKERS)
+            if not datedness_is_explicit or matched_groups < 2 or matched_areas < 2:
                 continue
         else:
             if not any(cue in normalized for cue in _FACTOR_CUES.get(key, ())):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create desktop/mobile bottom-of-page crops for the Jev visual assessment."""
+"""Create desktop/mobile bottom-of-page crops for the NIM visual assessment."""
 from __future__ import annotations
 
 import argparse
@@ -21,10 +21,10 @@ def prepare(run_dir: Path, candidate_id: str, output_dir: Path) -> list[Path]:
         saved = ((candidate.get("screenshots") or {}).get(viewport) or {}).get("path")
         source = resolve_screenshot(saved, run_dir) if saved else None
         if source is None:
-            raise FileNotFoundError(f"Saved {viewport} screenshot is unavailable for Jev supplemental capture.")
+            raise FileNotFoundError(f"Saved {viewport} screenshot is unavailable for NIM supplemental capture.")
         with Image.open(source) as image:
             if image.width < 280 or image.height < 280:
-                raise ValueError(f"Saved {viewport} screenshot is below Jev's minimum image dimensions.")
+                raise ValueError(f"Saved {viewport} screenshot is below NIM's minimum image dimensions.")
             height = min(crop_height, image.height)
             top = max(0, image.height - height)
             target = output_dir / f"{viewport}_bottom.jpg"

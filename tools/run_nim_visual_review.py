@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conditionally run Jev and make its three-score mean authoritative."""
+"""Conditionally run NIM and make its three-score mean authoritative."""
 from __future__ import annotations
 
 import argparse
@@ -9,9 +9,9 @@ import shutil
 import statistics
 from pathlib import Path
 
-from jev_visual_review import evaluate
+from nim_visual_review import evaluate
 from prepare_chatgpt_visual_review import load_candidate
-from prepare_jev_supplemental_screenshots import prepare as prepare_bottom_views
+from prepare_nim_supplemental_screenshots import prepare as prepare_bottom_views
 from visual_factor_scoring import ASSESSMENT_VERSION
 
 
@@ -48,34 +48,41 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         "errors": ["ChatGPT did not produce a complete three-replicate scorecard."],
     }
     review = result.get("review") if isinstance(result.get("review"), dict) else {}
-    if skip_on_high and review.get("site_outcome", review.get("visual_verdict")) == "high":
-        review["jev_assessment"] = {"status": "skipped", "reason": "SkipJevOnHigh is enabled and ChatGPT rated the site High."}
+    complete_chatgpt_high = (
+        result.get("status") == "passed"
+        and result.get("scorecard_validation_status") == "valid"
+        and result.get("replicate_count_required") == 3
+        and result.get("replicates_completed") == 3
+        and review.get("site_outcome", review.get("visual_verdict")) == "high"
+    )
+    if skip_on_high and complete_chatgpt_high:
+        review["nim_assessment"] = {"status": "skipped", "reason": "SkipNimOnHigh is enabled and ChatGPT rated the site High."}
         result["review"] = review
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": "passed", "jev_status": "skipped", "reason": "chatgpt_high"}
+        outcome = {"status": "passed", "nim_status": "skipped", "reason": "chatgpt_high"}
     else:
-        key = os.environ.get("JEVMODEL_API_KEY", "").strip()
+        key = os.environ.get("NVIDIA_NIM_API_KEY", "").strip()
         if not key:
-            raise RuntimeError("JEVMODEL_API_KEY is not configured as a GitHub Actions secret.")
+            raise RuntimeError("NVIDIA_NIM_API_KEY is not configured as a GitHub Actions secret.")
         candidate = load_candidate(run_dir, candidate_id)
-        jev_dir = review_dir / "jev-screenshots"
-        jev_dir.mkdir(parents=True, exist_ok=True)
+        nim_dir = review_dir / "nim-screenshots"
+        nim_dir.mkdir(parents=True, exist_ok=True)
         standard_dir = review_dir / "website-review"
         for name in ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid"):
-            shutil.copyfile(standard_dir / f"{name}.jpg", jev_dir / f"{name}.jpg")
-        prepare_bottom_views(run_dir, candidate_id, jev_dir)
+            shutil.copyfile(standard_dir / f"{name}.jpg", nim_dir / f"{name}.jpg")
+        prepare_bottom_views(run_dir, candidate_id, nim_dir)
         chatgpt_replicates = chatgpt_attempt_reviews(review_dir, result)
         audit_factors = (chatgpt_replicates[0].get("factor_assessments")
                          if chatgpt_replicates else
                          (review.get("factor_assessments")))
-        jev = evaluate(candidate, jev_dir, key, replicate_count=3,
+        nim = evaluate(candidate, nim_dir, key, replicate_count=3,
                        audit_factor_assessments=audit_factors)
-        jev["candidate_id"] = candidate_id
-        jev["chatgpt_score"] = review.get("visual_opportunity_score")
-        jev["chatgpt_verdict"] = review.get("site_outcome")
-        (review_dir / "jev-review.json").write_text(json.dumps(jev, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        replicate_dir = review_dir / "jev-replicates"
-        for item in jev["replicates"]:
+        nim["candidate_id"] = candidate_id
+        nim["chatgpt_score"] = review.get("visual_opportunity_score")
+        nim["chatgpt_verdict"] = review.get("site_outcome")
+        (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        replicate_dir = review_dir / "nim-replicates"
+        for item in nim["replicates"]:
             scoring = item["scoring"]
             replicate_result = {
                 "status": "passed", "site_outcome": scoring["verdict"],
@@ -85,13 +92,13 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                     "visual_opportunity_score": scoring["score"],
                     "site_outcome": scoring["verdict"],
                     "scorecard_validation_status": "valid",
-                    "final_scoring_provider": "Jev",
+                    "final_scoring_provider": "NIM",
                     "score_calibration": {"factor_points": {
                         key: {"points": value}
                         for key, value in (scoring.get("factor_points") or {}).items()
                     }},
                     "factor_assessments": scoring.get("factors") or {},
-                    "jev_replicate": item,
+                    "nim_replicate": item,
                 },
             }
             item_dir = replicate_dir / str(item["replicate"])
@@ -103,8 +110,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                 json.dumps({"status": "passed", "retryable": False}, indent=2) + "\n", encoding="utf-8"
             )
 
-        # Keep the ChatGPT evidence for comparison while making Jev's mean the
-        # authoritative score and outcome whenever Jev was asked to assess.
+        # Keep the ChatGPT evidence for comparison while making NIM's mean the
+        # authoritative score and outcome whenever NIM was asked to assess.
         review["chatgpt_aggregate"] = {
             "status": result.get("status"),
             "visual_opportunity_score": review.get("visual_opportunity_score"),
@@ -122,17 +129,17 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             ] if result.get("status") != "passed" else [],
         }
         review["candidate_id"] = candidate_id
-        review["jev_assessment"] = jev
-        review["visual_opportunity_score"] = jev["score"]
-        review["visual_verdict"] = jev["verdict"]
-        review["site_outcome"] = jev["verdict"]
-        review["final_scoring_provider"] = "Jev"
-        jev_reviews = []
-        for item in jev["replicates"]:
+        review["nim_assessment"] = nim
+        review["visual_opportunity_score"] = nim["score"]
+        review["visual_verdict"] = nim["verdict"]
+        review["site_outcome"] = nim["verdict"]
+        review["final_scoring_provider"] = "NIM"
+        nim_reviews = []
+        for item in nim["replicates"]:
             scoring = item["scoring"]
-            jev_reviews.append({
+            nim_reviews.append({
                 "candidate_id": candidate_id,
-                "provider": "Jev",
+                "provider": "NIM",
                 "visual_opportunity_score": scoring["score"],
                 "visual_verdict": scoring["verdict"],
                 "site_outcome": scoring["verdict"],
@@ -142,62 +149,62 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                     key: {"points": value}
                     for key, value in (scoring.get("factor_points") or {}).items()
                 }},
-                "jev_answers": item.get("answers"),
-                "jev_usage": item.get("usage"),
+                "nim_answers": item.get("answers"),
+                "nim_usage": item.get("usage"),
             })
         review.update({
-            "replicate_scores": jev["replicate_scores"],
+            "replicate_scores": nim["replicate_scores"],
             "replicate_count": 3,
-            "replicate_score_mean": jev["mean_score"],
-            "replicate_score_min": min(jev["replicate_scores"]),
-            "replicate_score_max": max(jev["replicate_scores"]),
-            "replicate_score_range": max(jev["replicate_scores"]) - min(jev["replicate_scores"]),
+            "replicate_score_mean": nim["mean_score"],
+            "replicate_score_min": min(nim["replicate_scores"]),
+            "replicate_score_max": max(nim["replicate_scores"]),
+            "replicate_score_range": max(nim["replicate_scores"]) - min(nim["replicate_scores"]),
             "replicate_aggregation": "arithmetic_mean_rounded_half_up",
             "disagreement_triggered": False,
             "disagreement_override_applied": False,
             "disagreement_review_required": False,
-            "replicate_reviews": jev_reviews,
+            "replicate_reviews": nim_reviews,
         })
         factor_keys = sorted({
             factor
-            for item in jev["replicates"]
+            for item in nim["replicates"]
             for factor in (item["scoring"].get("factor_points") or {})
         })
         factor_means = {
             factor: statistics.mean(
                 (item["scoring"].get("factor_points") or {}).get(factor, 0)
-                for item in jev["replicates"]
+                for item in nim["replicates"]
             )
             for factor in factor_keys
         }
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "Jev replicate scores and factor points use arithmetic means rounded half up; no disagreement override is applied.",
+            "method": "NIM replicate scores and factor points use arithmetic means rounded half up; no disagreement override is applied.",
             "factor_points": {key: {"points": value} for key, value in factor_means.items()},
             "factor_points_mean": factor_means,
             "factor_points_applied": factor_means,
             "stale_copyright_points_mean": statistics.mean(
-                item["scoring"].get("stale_copyright_points", 0) for item in jev["replicates"]
+                item["scoring"].get("stale_copyright_points", 0) for item in nim["replicates"]
             ),
             "stale_copyright_points_applied": statistics.mean(
-                item["scoring"].get("stale_copyright_points", 0) for item in jev["replicates"]
+                item["scoring"].get("stale_copyright_points", 0) for item in nim["replicates"]
             ),
-            "replicate_scores": jev["replicate_scores"],
-            "replicate_score_mean": jev["mean_score"],
+            "replicate_scores": nim["replicate_scores"],
+            "replicate_score_mean": nim["mean_score"],
             "disagreement": {"method": "arithmetic_mean_rounded_half_up",
                              "override_applied": False, "disagreement_review_required": False},
         }
         result.update({"status": "passed", "review_execution_status": "completed",
                        "replicate_count_required": 3, "replicates_completed": 3,
                        "replicate_statuses": ["passed", "passed", "passed"],
-                       "site_outcome": jev["verdict"],
+                       "site_outcome": nim["verdict"],
                        "scorecard_validation_status": "valid", "review": review, "errors": []})
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": "passed", "jev_status": "completed", "score": jev["score"], "verdict": jev["verdict"]}
+        outcome = {"status": "passed", "nim_status": "completed", "score": nim["score"], "verdict": nim["verdict"]}
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
-    envelope.update({"status": outcome["status"], "jev_status": outcome["jev_status"],
-                     "jev_reason": outcome.get("reason"), "jev_error": None})
+    envelope.update({"status": outcome["status"], "nim_status": outcome["nim_status"],
+                     "nim_reason": outcome.get("reason"), "nim_error": None})
     envelope_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(outcome))
     return outcome
@@ -208,34 +215,34 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--candidate-id", required=True)
     parser.add_argument("--review-dir", type=Path, required=True)
-    parser.add_argument("--skip-jev-on-high", choices=("true", "false"), required=True)
+    parser.add_argument("--skip-nim-on-high", choices=("true", "false"), required=True)
     args = parser.parse_args()
     try:
-        outcome = run(args.run_dir, args.candidate_id, args.review_dir, args.skip_jev_on_high == "true")
+        outcome = run(args.run_dir, args.candidate_id, args.review_dir, args.skip_nim_on_high == "true")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"status={outcome['status']}\n")
-                output.write(f"jev_status={outcome['jev_status']}\n")
+                output.write(f"nim_status={outcome['nim_status']}\n")
         return 0
     except Exception as exc:
         review_path = args.review_dir / "website-review" / "review-result.json"
         if review_path.is_file():
             result = json.loads(review_path.read_text(encoding="utf-8"))
             review = result.get("review") or {}
-            review["jev_assessment"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            review["nim_assessment"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
             result.update({"status": "failed", "site_outcome": "uncertain",
                            "scorecard_validation_status": "incomplete", "review": review,
-                           "errors": [f"Jev assessment failed: {type(exc).__name__}: {exc}"]})
+                           "errors": [f"NIM assessment failed: {type(exc).__name__}: {exc}"]})
             review_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         envelope_path = args.review_dir / "review-envelope.json"
         envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
-        envelope.update({"status": "retry-needed", "jev_status": "failed", "jev_error": f"{type(exc).__name__}: {exc}"})
+        envelope.update({"status": "retry-needed", "nim_status": "failed", "nim_error": f"{type(exc).__name__}: {exc}"})
         envelope_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write("status=retry-needed\n")
-                output.write("jev_status=failed\n")
-        print(json.dumps({"status": "retry-needed", "jev_status": "failed", "error": str(exc)}))
+                output.write("nim_status=failed\n")
+        print(json.dumps({"status": "retry-needed", "nim_status": "failed", "error": str(exc)}))
         return 1
 
 

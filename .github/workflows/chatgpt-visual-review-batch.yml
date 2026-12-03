@@ -21,8 +21,8 @@ on:
         required: true
         default: true
         type: boolean
-      SkipJevOnHigh:
-        description: "Skip Jev when ChatGPT's three-replicate result is High"
+      SkipNimOnHigh:
+        description: "Skip NVIDIA NIM when ChatGPT's three-replicate result is High"
         required: true
         default: true
         type: boolean
@@ -473,24 +473,24 @@ jobs:
               output.write(f"status={envelope['status']}\n")
           PY
 
-      - name: Run Jev after validated screenshot review
-        id: jev
+      - name: Run NVIDIA NIM after validated screenshot review
+        id: nim
         if: steps.prepare.outcome == 'success' && steps.validate_scroll.outcome == 'success'
         continue-on-error: true
         env:
-          JEVMODEL_API_KEY: ${{ secrets.JEVMODEL_API_KEY }}
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
           REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
-          SKIP_JEV_ON_HIGH: ${{ inputs.SkipJevOnHigh }}
+          SKIP_NIM_ON_HIGH: ${{ inputs.SkipNimOnHigh }}
         run: |
-          python tools/run_jev_visual_review.py \
+          python tools/run_nim_visual_review.py \
             --run-dir "artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY" \
             --candidate-id "$REVIEW_CANDIDATE_ID" \
             --review-dir "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID" \
-            --skip-jev-on-high "$SKIP_JEV_ON_HIGH"
+            --skip-nim-on-high "$SKIP_NIM_ON_HIGH"
 
-      - name: Save Jev's three replicates to its comparison ledger
-        if: steps.jev.outputs.jev_status == 'completed'
+      - name: Save NIM's three replicates to its comparison ledger
+        if: steps.nim.outputs.nim_status == 'completed'
         continue-on-error: true
         env:
           REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
@@ -502,12 +502,12 @@ jobs:
             python tools/update_visual_scoring_ledger.py \
               --private-repo private-scoring \
               --branch git-chatgpt \
-              --provider Jev \
+              --provider NIM \
               --candidate-context "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/website-review/candidate-context.json" \
-              --capture-directory "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-screenshots" \
+              --capture-directory "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-screenshots" \
               --source-candidate-ledger "private-scoring/runs/$REVIEW_RUN_KEY/CANDIDATE_LEDGER.jsonl" \
-              --result "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-replicates/$replicate/review-result.json" \
-              --attempt-status "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-replicates/$replicate/attempt-status.json" \
+              --result "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-replicates/$replicate/review-result.json" \
+              --attempt-status "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-replicates/$replicate/attempt-status.json" \
               --replicate "$replicate" \
               --source-run-key "$REVIEW_RUN_KEY" \
               --source-run-id "$REVIEW_SOURCE_RUN_ID" \
@@ -522,7 +522,7 @@ jobs:
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
           SCROLL_VALIDATION_OUTCOME: ${{ steps.validate_scroll.outcome }}
-          REVIEW_OUTCOME: ${{ steps.jev.outputs.status || steps.review.outputs.status || steps.review.outcome }}
+          REVIEW_OUTCOME: ${{ steps.nim.outputs.status || steps.review.outputs.status || steps.review.outcome }}
           SOURCE_ARTIFACT_OUTCOME: ${{ steps.source_artifact.outcome }}
         run: |
           python - <<'PY'
@@ -569,9 +569,9 @@ jobs:
               "failure_class": failure_class,
               "attempts": attempts,
               "error": error,
-              "jev_status": (review_envelope or {}).get("jev_status") if isinstance(review_envelope, dict) else None,
-              "jev_error": (review_envelope or {}).get("jev_error") if isinstance(review_envelope, dict) else None,
-              "jev_reason": (review_envelope or {}).get("jev_reason") if isinstance(review_envelope, dict) else None,
+              "nim_status": (review_envelope or {}).get("nim_status") if isinstance(review_envelope, dict) else None,
+              "nim_error": (review_envelope or {}).get("nim_error") if isinstance(review_envelope, dict) else None,
+              "nim_reason": (review_envelope or {}).get("nim_reason") if isinstance(review_envelope, dict) else None,
           }
           review_dir.mkdir(parents=True, exist_ok=True)
           (review_dir / "review-envelope.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")

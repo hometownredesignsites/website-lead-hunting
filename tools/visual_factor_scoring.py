@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v14"
+ASSESSMENT_VERSION = "fixed-factors-v15"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -16,6 +16,10 @@ FACTORS = {
     "interactions": "Interactions",
 }
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
+# Technical audit findings support redesign triage, but should not outweigh the
+# five screenshot-based factors. A single broken link or control is a minor
+# signal, not enough by itself to turn a sound visual site into a High lead.
+TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
 FACTOR_SOURCES = {
     "hero_imagery": "screenshots", "image_quality": "screenshots",
     "design_freshness": "screenshots", "readability": "screenshots",
@@ -387,17 +391,17 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
         return {"errors": [], "factors": normalized, "score": None, "verdict": "uncertain",
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,
                 "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present}
-    points = {key: SEVERITY_POINTS[item["severity"]] if item["state"] == "assessed" else 0
-              for key, item in normalized.items()}
-    dated_design_severity = normalized["design_freshness"]["severity"]
-    dated_design_floor_points = 45 if dated_design_severity in {"moderate", "severe"} else 0
-    copyright_signal = (audit or {}).get("copyright_footer_signal") or {}
-    current_year = copyright_signal.get("current_year")
-    displayed_years = copyright_signal.get("displayed_years") or []
-    stale_years = [year for year in displayed_years
-                   if isinstance(current_year, int) and isinstance(year, int) and year < current_year]
-    oldest_year_gap = max((current_year - year for year in stale_years), default=0) if isinstance(current_year, int) else 0
-    stale_copyright_points = 10 if oldest_year_gap > 2 else 5 if oldest_year_gap else 0
+    points = {
+        key: ((TECHNICAL_SEVERITY_POINTS if key in {"broken_images", "interactions"}
+               else SEVERITY_POINTS)[item["severity"]] if item["state"] == "assessed" else 0)
+        for key, item in normalized.items()
+    }
+    # Freshness is scored using its ordinary severity points. A model's
+    # "moderate" label is not evidence for a separate severe-sized floor.
+    dated_design_floor_points = 0
+    # Copyright dates are weak content clues, not visual redesign evidence.
+    # Keep the field for scorecard compatibility while excluding it from score.
+    stale_copyright_points = 0
     if hero_absence_points:
         # The missing first-view image/video is one named issue. It replaces a
         # weaker model rating for that same root cause and never double-counts it.
@@ -406,11 +410,7 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
         # User rubric: a prominent first-view video is assumed to play and
         # makes the hero-imagery factor neutral regardless of model judgment.
         points["hero_imagery"] = 0
-    if dated_design_floor_points:
-        # A materially dated overall design is independently a substantial
-        # redesign opportunity, on par with a confirmed missing hero image.
-        points["design_freshness"] = max(points.get("design_freshness", 0), dated_design_floor_points)
-    score = min(100, sum(points.values()) + stale_copyright_points)
+    score = min(100, sum(points.values()))
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     return {"errors": [], "factors": normalized, "factor_points": points,
             "hero_media_absence_points": hero_absence_points,
