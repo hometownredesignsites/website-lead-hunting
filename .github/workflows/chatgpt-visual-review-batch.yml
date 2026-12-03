@@ -21,6 +21,11 @@ on:
         required: true
         default: true
         type: boolean
+      SkipJevOnHigh:
+        description: "Skip Jev when ChatGPT's three-replicate result is High"
+        required: true
+        default: true
+        type: boolean
       refresh_screenshots:
         description: "Capture fresh desktop/mobile screenshots for an explicitly selected candidate (useful for a controlled rerun)"
         required: false
@@ -468,6 +473,48 @@ jobs:
               output.write(f"status={envelope['status']}\n")
           PY
 
+      - name: Run Jev when ChatGPT is not High
+        id: jev
+        if: steps.review.outputs.status == 'passed'
+        continue-on-error: true
+        env:
+          JEVMODEL_API_KEY: ${{ secrets.JEVMODEL_API_KEY }}
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          SKIP_JEV_ON_HIGH: ${{ inputs.SkipJevOnHigh }}
+        run: |
+          python tools/run_jev_visual_review.py \
+            --run-dir "artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY" \
+            --candidate-id "$REVIEW_CANDIDATE_ID" \
+            --review-dir "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID" \
+            --skip-jev-on-high "$SKIP_JEV_ON_HIGH"
+
+      - name: Save Jev's three replicates to its comparison ledger
+        if: steps.jev.outputs.jev_status == 'completed'
+        continue-on-error: true
+        env:
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          REVIEW_WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          for replicate in 1 2 3; do
+            python tools/update_visual_scoring_ledger.py \
+              --private-repo private-scoring \
+              --branch git-chatgpt \
+              --provider Jev \
+              --candidate-context "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/website-review/candidate-context.json" \
+              --capture-directory "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-screenshots" \
+              --source-candidate-ledger "private-scoring/runs/$REVIEW_RUN_KEY/CANDIDATE_LEDGER.jsonl" \
+              --result "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-replicates/$replicate/review-result.json" \
+              --attempt-status "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/jev-replicates/$replicate/attempt-status.json" \
+              --replicate "$replicate" \
+              --source-run-key "$REVIEW_RUN_KEY" \
+              --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+              --review-run-id "$REVIEW_WORKFLOW_RUN_ID" \
+              --actions-run-url "https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          done
+
       - name: Write per-candidate terminal status
         id: envelope
         if: always()
@@ -475,7 +522,7 @@ jobs:
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
           SCROLL_VALIDATION_OUTCOME: ${{ steps.validate_scroll.outcome }}
-          REVIEW_OUTCOME: ${{ steps.review.outputs.status || steps.review.outcome }}
+          REVIEW_OUTCOME: ${{ steps.jev.outputs.status || steps.review.outputs.status || steps.review.outcome }}
           SOURCE_ARTIFACT_OUTCOME: ${{ steps.source_artifact.outcome }}
         run: |
           python - <<'PY'
@@ -522,6 +569,9 @@ jobs:
               "failure_class": failure_class,
               "attempts": attempts,
               "error": error,
+              "jev_status": (review_envelope or {}).get("jev_status") if isinstance(review_envelope, dict) else None,
+              "jev_error": (review_envelope or {}).get("jev_error") if isinstance(review_envelope, dict) else None,
+              "jev_reason": (review_envelope or {}).get("jev_reason") if isinstance(review_envelope, dict) else None,
           }
           review_dir.mkdir(parents=True, exist_ok=True)
           (review_dir / "review-envelope.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
