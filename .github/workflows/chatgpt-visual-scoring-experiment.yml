@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: chatgpt-visual-scoring-experiment-${{ github.ref }}
+  group: chatgpt-visual-scoring-experiment-${{ github.ref }}-bounded-retry-v1
   cancel-in-progress: false
 
 jobs:
@@ -111,7 +111,7 @@ jobs:
 
   prepare_guest_retries:
     needs: [capture, review_initial]
-    if: always() && needs.capture.result == 'success'
+    if: ${{ !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     outputs:
       has_retries: ${{ steps.plan.outputs.has_retries }}
@@ -209,7 +209,7 @@ jobs:
 
   validate:
     needs: [capture, review_initial, prepare_guest_retries, retry_guest_composer]
-    if: always() && needs.capture.result == 'success'
+    if: ${{ !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -260,7 +260,7 @@ jobs:
 
   summarize:
     needs: [capture, validate]
-    if: always() && needs.capture.result == 'success'
+    if: ${{ !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out experiment branch
