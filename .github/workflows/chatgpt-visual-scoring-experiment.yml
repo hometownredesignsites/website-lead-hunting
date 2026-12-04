@@ -85,8 +85,8 @@ jobs:
             --manifest config/visual_scoring_experiment_sites.json \
             --run-id "${{ github.run_id }}" \
             --output-dir artifacts/visual-scoring-experiment/captures \
-            --pilot-site "${{ inputs.pilot_site || 'all' }}" \
-            --pilot-condition "${{ inputs.pilot_condition || 'all' }}" \
+            --pilot-site "${{ inputs.pilot_site || (contains(github.event.head_commit.message, '[pilot]') && 'site-01') || 'all' }}" \
+            --pilot-condition "${{ inputs.pilot_condition || (contains(github.event.head_commit.message, '[pilot]') && 'baseline_6') || 'all' }}" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Upload the fixed capture set
