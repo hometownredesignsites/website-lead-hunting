@@ -7,5 +7,6 @@ tmp/
 config/*
 !config/cities.csv
 !config/cities.example.csv
+!config/visual_scoring_experiment_sites.json
 runs/
 .playwright-chatgpt-profile/

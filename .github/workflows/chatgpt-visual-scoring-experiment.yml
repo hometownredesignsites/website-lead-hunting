@@ -1,0 +1,161 @@
+name: ChatGPT visual scoring experiment
+run-name: Visual scoring experiment ${{ github.ref_name }}
+
+on:
+  push:
+    branches:
+      - codex/visual-score-experiment
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatgpt-visual-scoring-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --user root
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Confirm guest image upload without sending a prompt
+        run: |
+          mkdir -p artifacts/preflight
+          python - <<'PY'
+          from PIL import Image
+          Image.new("RGB", (32, 32), (32, 128, 192)).save("artifacts/preflight/test.png", format="PNG")
+          PY
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            python tools/chatgpt_image_attach_preflight.py --image artifacts/preflight/test.png
+
+  capture:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --user root
+    outputs:
+      matrix: ${{ steps.prepare.outputs.matrix }}
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Capture one matched six-view packet per site
+        id: prepare
+        run: |
+          python tools/prepare_visual_scoring_experiment.py \
+            --manifest config/visual_scoring_experiment_sites.json \
+            --run-id "${{ github.run_id }}" \
+            --output-dir artifacts/visual-scoring-experiment/captures \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload the fixed capture set
+        uses: actions/upload-artifact@v6
+        with:
+          name: scoring-experiment-captures-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/captures/
+          if-no-files-found: error
+          retention-days: 7
+
+  review:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --user root
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJson(needs.capture.outputs.matrix) }}
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Download the fixed capture set
+        uses: actions/download-artifact@v7
+        with:
+          name: scoring-experiment-captures-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/captures
+
+      - name: Run three isolated replicates for this condition
+        id: score
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts/visual-scoring-experiment/results
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            python tools/run_visual_scoring_experiment.py \
+              --captures-dir artifacts/visual-scoring-experiment/captures \
+              --site-id "${{ matrix.site_id }}" \
+              --condition "${{ matrix.condition }}" \
+              --output-dir "artifacts/visual-scoring-experiment/results/${{ matrix.site_id }}-${{ matrix.condition }}"
+
+      - name: Upload condition results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scoring-experiment-result-${{ matrix.site_id }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/results/${{ matrix.site_id }}-${{ matrix.condition }}/
+          if-no-files-found: warn
+          retention-days: 7
+
+  summarize:
+    needs: [preflight, capture, review]
+    if: always() && needs.capture.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Download condition results
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: scoring-experiment-result-*-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/results
+          merge-multiple: false
+
+      - name: Summarize coverage without exposing human labels
+        env:
+          REVIEW_RESULT: ${{ needs.review.result }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path("artifacts/visual-scoring-experiment/results")
+          files = list(root.rglob("condition-result.json")) if root.exists() else []
+          rows = [json.loads(p.read_text(encoding="utf-8")) for p in files]
+          completed = sum(row.get("status") == "complete" for row in rows)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("## Visual scoring experiment\n\n")
+              out.write("The run compared 4 vs 6 views and three prompt conditions on the same captured pages. Human labels were not sent to ChatGPT or stored in this public artifact.\n\n")
+              out.write(f"- Complete site-condition groups: **{completed}/{len(rows)}**\n")
+              out.write(f"- Incomplete groups: **{len(rows) - completed}**\n")
+              out.write(f"- Review matrix result: **{os.environ.get('REVIEW_RESULT', 'unknown')}**\n")
+              out.write("\nDownload the result artifact for replicate scorecards. Join site IDs to the private label map locally before calculating accuracy.\n")
+          print(json.dumps({"condition_groups": len(rows), "complete": completed,
+                            "incomplete": len(rows)-completed}, indent=2))
+          PY
+
+      - name: Upload combined condition results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scoring-experiment-summary-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/results/
+          if-no-files-found: warn
+          retention-days: 7

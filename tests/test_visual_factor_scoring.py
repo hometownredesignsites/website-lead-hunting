@@ -89,9 +89,14 @@ class VisualFactorScoringTests(unittest.TestCase):
     def test_chatgpt_validator_returns_the_fixed_factor_score(self):
         self._assert_validator_uses_factor_score(validate_chatgpt_review)
 
-    def _assert_validator_uses_factor_score(self, validator):
-        screenshots = [{"filename": name} for name in (
-            "desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg")]
+    def test_chatgpt_validator_accepts_confirmed_six_view_packet(self):
+        self._assert_validator_uses_factor_score(validate_chatgpt_review, six_views=True)
+
+    def _assert_validator_uses_factor_score(self, validator, six_views=False):
+        names = ["desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg"]
+        if six_views:
+            names.extend(["desktop_lower.jpg", "mobile_lower.jpg"])
+        screenshots = [{"filename": name} for name in names]
         factors = self.factors()
         factors["hero_imagery"]["severity"] = "minor"
         review = {
@@ -106,6 +111,9 @@ class VisualFactorScoringTests(unittest.TestCase):
             "major_issues": [], "moderate_issue_clusters": [], "severe_issue_clusters": [],
             "positive_signals": [], "recommended_redesign_focus": [], "limitations": [],
         }
+        if six_views:
+            review["desktop_lower_observations"] = ["Desktop lower checked"]
+            review["mobile_lower_observations"] = ["Mobile lower checked"]
         context = {
             "candidate_id": "candidate-1", "website_url": "https://example.com",
             "screenshots": screenshots,
@@ -131,7 +139,7 @@ class VisualFactorScoringTests(unittest.TestCase):
             with patch("sys.argv", args), contextlib.redirect_stdout(io.StringIO()):
                 result_code = validator()
             result = json.loads(output_path.read_text(encoding="utf-8"))
-        self.assertEqual(result_code, 0)
+        self.assertEqual(result_code, 0, msg=json.dumps(result.get("errors")))
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["review"]["visual_opportunity_score"], 5)
         self.assertEqual(result["review"]["visual_verdict"], "pass")

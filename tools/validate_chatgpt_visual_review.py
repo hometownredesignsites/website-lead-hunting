@@ -19,6 +19,8 @@ SECTION_KEYS = {
     "desktop mid observations": "desktop_mid_observations",
     "mobile top observations": "mobile_top_observations",
     "mobile mid observations": "mobile_mid_observations",
+    "desktop lower observations": "desktop_lower_observations",
+    "mobile lower observations": "mobile_lower_observations",
     "desktop first-image observations": "desktop_first_image_observations",
     "mobile first-image observations": "mobile_first_image_observations",
     "desktop contact-form observations": "desktop_contact_form_observations",
@@ -117,12 +119,15 @@ def main() -> int:
     uploaded_names = {item.get("filename") for item in attachment_records
                       if item.get("status") == "uploaded"}
     expected_names = {item.get("filename") for item in context.get("screenshots", [])}
+    standard_names = {"desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg"}
+    six_view_names = standard_names | {"desktop_lower.jpg", "mobile_lower.jpg"}
+    expected_layout = expected_names in (standard_names, six_view_names)
     screenshots_confirmed = (
-        len(expected_names) == 4
-        and expected_names == {"desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg"}
+        expected_layout
         and uploaded_names == expected_names
-        and len(attachment_records) == 4
+        and len(attachment_records) == len(expected_names)
     )
+    six_views = expected_names == six_view_names
     errors: list[str] = []
     if not review:
         errors.append("response has no parseable JSON object or labeled assessment scorecard")
@@ -207,6 +212,8 @@ def main() -> int:
             "moderate_issue_clusters", "severe_issue_clusters",
             "positive_signals", "recommended_redesign_focus", "limitations",
         )
+        if six_views:
+            array_fields += ("desktop_lower_observations", "mobile_lower_observations")
         for key in array_fields:
             if not isinstance(review.get(key), list) or not all(isinstance(item, str) for item in review.get(key, [])):
                 errors.append(f"{key} must be an array of strings")
@@ -215,12 +222,14 @@ def main() -> int:
                     "desktop_observations", "mobile_observations"):
             if not review.get(key):
                 errors.append(f"{key} must be non-empty")
+        if six_views:
+            for key in ("desktop_lower_observations", "mobile_lower_observations"):
+                if not review.get(key):
+                    errors.append(f"{key} must be non-empty when lower-page screenshots are attached")
     if uploaded_names != expected_names or len(attachment_records) != len(expected_names):
         errors.append("all expected desktop/mobile top and mid screenshots were not confirmed uploaded")
-    if len(expected_names) != 4 or expected_names != {
-        "desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg"
-    }:
-        errors.append("candidate context must list exactly the four desktop/mobile top and mid screenshots")
+    if not expected_layout:
+        errors.append("candidate context must list exactly either the four standard screenshots or those four plus desktop/mobile lower screenshots")
 
     if isinstance(review, dict) and errors:
         review["review_execution_status"] = "completed"

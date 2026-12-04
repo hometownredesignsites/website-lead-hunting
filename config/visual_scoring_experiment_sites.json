@@ -1,0 +1,47 @@
+[
+  {
+    "site_id": "site-01",
+    "business_name": "Alpine Improvement",
+    "website_url": "https://alpineimprovement.com"
+  },
+  {
+    "site_id": "site-02",
+    "business_name": "The Fence Guy",
+    "website_url": "https://aurorafenceguy.com"
+  },
+  {
+    "site_id": "site-03",
+    "business_name": "Broomfield Fence Company",
+    "website_url": "https://broomfieldfence.com"
+  },
+  {
+    "site_id": "site-04",
+    "business_name": "Building While Giving",
+    "website_url": "https://buildingwhilegiving.com"
+  },
+  {
+    "site_id": "site-05",
+    "business_name": "CG Construction",
+    "website_url": "https://cgconstructionincco.com"
+  },
+  {
+    "site_id": "site-06",
+    "business_name": "Duradek of Colorado",
+    "website_url": "https://duradekofcolorado.com"
+  },
+  {
+    "site_id": "site-07",
+    "business_name": "Eat Gather Love",
+    "website_url": "https://eatgatherlove.com"
+  },
+  {
+    "site_id": "site-08",
+    "business_name": "KNJ Renovations",
+    "website_url": "https://knjrenovations.com"
+  },
+  {
+    "site_id": "site-09",
+    "business_name": "Elevate Fencing LLC",
+    "website_url": "https://www.elevatefencingllc.com/"
+  }
+]
