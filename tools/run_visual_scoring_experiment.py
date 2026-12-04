@@ -13,6 +13,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from playwright_runner.browser_session import find_chat_composer
+from playwright_runner.recovery import click_new_chat_button_if_visible
 from playwright_runner.stage_runner import run_stage_once
 from visual_replicate_aggregation import choose_aggregate_score
 
@@ -92,83 +93,88 @@ def main() -> int:
     validator = repo_root / "tools" / "validate_chatgpt_visual_review.py"
     replicates = []
     with sync_playwright() as playwright:
-        for replicate in (1, 2, 3):
-            attempt_dir = output_dir / f"replicate-{replicate}"
-            attempt_dir.mkdir()
-            result = {"replicate": replicate, "status": "failed", "score": None,
-                      "verdict": "uncertain", "failure": None}
-            started = time.time()
-            context_browser = None
+        with tempfile.TemporaryDirectory(prefix=f"chatgpt-experiment-{args.site_id}-{args.condition}-") as profile:
+            context_browser = playwright.chromium.launch_persistent_context(
+                user_data_dir=profile,
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
             try:
-                with tempfile.TemporaryDirectory(prefix=f"chatgpt-experiment-{args.site_id}-{replicate}-") as profile:
-                    context_browser = playwright.chromium.launch_persistent_context(
-                        user_data_dir=profile,
-                        headless=False,
-                        args=["--disable-blink-features=AutomationControlled"],
-                    )
-                    page = context_browser.pages[0] if context_browser.pages else context_browser.new_page()
-                    page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
-                    page.wait_for_timeout(1000)
-                    if not find_chat_composer(page, timeout_ms=15000):
-                        diagnostics = {
-                            "url": page.url,
-                            "title": page.title(),
-                            "body_text": page.locator("body").inner_text()[:10000],
-                        }
-                        (attempt_dir / "guest-page-diagnostics.json").write_text(
-                            json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                        page.screenshot(path=str(attempt_dir / "guest-page-screenshot.png"), full_page=True)
-                        raise RuntimeError(
-                            "Logged-out ChatGPT guest composer unavailable; diagnostics saved; no sign-in attempted"
+                page = context_browser.pages[0] if context_browser.pages else context_browser.new_page()
+                page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(1000)
+                guest_composer_available = find_chat_composer(page, timeout_ms=15000) is not None
+                for replicate in (1, 2, 3):
+                    attempt_dir = output_dir / f"replicate-{replicate}"
+                    attempt_dir.mkdir()
+                    result = {"replicate": replicate, "status": "failed", "score": None,
+                              "verdict": "uncertain", "failure": None}
+                    started = time.time()
+                    try:
+                        if not guest_composer_available:
+                            diagnostics = {
+                                "url": page.url,
+                                "title": page.title(),
+                                "body_text": page.locator("body").inner_text()[:10000],
+                            }
+                            (attempt_dir / "guest-page-diagnostics.json").write_text(
+                                json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                            page.screenshot(path=str(attempt_dir / "guest-page-screenshot.png"), full_page=True)
+                            raise RuntimeError(
+                                "Logged-out ChatGPT guest composer unavailable; diagnostics saved; no sign-in attempted"
+                            )
+                        if replicate > 1:
+                            if not click_new_chat_button_if_visible(page):
+                                raise RuntimeError("Could not start an isolated new guest chat in the retained browser session")
+                            if not find_chat_composer(page, timeout_ms=15000):
+                                raise RuntimeError("New guest chat opened without an available composer")
+                        response, metadata = run_stage_once(
+                            page=page,
+                            timeout_ms=120000,
+                            prompt_text=combined,
+                            wait_seconds=70,
+                            post_response_wait_seconds=2,
+                            response_settle_seconds=2,
+                            max_settle_wait_seconds=30,
+                            allow_retry=True,
+                            refresh_before_retry=True,
+                            stage_name=f"visual_experiment_{args.site_id}_{args.condition}_rep{replicate}",
+                            error_screenshot=attempt_dir / "chatgpt-error.png",
+                            image_files=images,
+                            expect_review_score=True,
                         )
-                    response, metadata = run_stage_once(
-                        page=page,
-                        timeout_ms=120000,
-                        prompt_text=combined,
-                        wait_seconds=70,
-                        post_response_wait_seconds=2,
-                        response_settle_seconds=2,
-                        max_settle_wait_seconds=30,
-                        allow_retry=True,
-                        refresh_before_retry=True,
-                        stage_name=f"visual_experiment_{args.site_id}_{args.condition}_rep{replicate}",
-                        error_screenshot=attempt_dir / "chatgpt-error.png",
-                        image_files=images,
-                        expect_review_score=True,
-                    )
-                    (attempt_dir / "response.md").write_text(response + "\n", encoding="utf-8")
-                    (attempt_dir / "metadata.json").write_text(
-                        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    validation = subprocess.run([
-                        sys.executable, str(validator),
-                        "--response", str(attempt_dir / "response.md"),
-                        "--metadata", str(attempt_dir / "metadata.json"),
-                        "--context", str(context_path),
-                        "--output", str(attempt_dir / "review-result.json"),
-                    ], cwd=repo_root, text=True, capture_output=True, timeout=300)
-                    (attempt_dir / "validation.log").write_text(
-                        validation.stdout + validation.stderr, encoding="utf-8")
-                    parsed = json.loads((attempt_dir / "review-result.json").read_text(encoding="utf-8"))
-                    review = parsed.get("review") or {}
-                    if validation.returncode == 0 and parsed.get("status") == "passed":
-                        result.update({"status": "passed", "score": review.get("visual_opportunity_score"),
-                                       "verdict": review.get("visual_verdict"),
-                                       "scorecard_validation_status": "valid",
-                                       "confirmed_upload_count": len(parsed.get("confirmed_uploaded_images", []))})
-                    else:
-                        result.update({"failure": "; ".join(parsed.get("errors", []))[:1000],
-                                       "scorecard_validation_status": parsed.get("scorecard_validation_status")})
-            except Exception as exc:
-                result["failure"] = f"{type(exc).__name__}: {exc}"[:1000]
-                (attempt_dir / "failure.json").write_text(
-                    json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        (attempt_dir / "response.md").write_text(response + "\n", encoding="utf-8")
+                        (attempt_dir / "metadata.json").write_text(
+                            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        validation = subprocess.run([
+                            sys.executable, str(validator),
+                            "--response", str(attempt_dir / "response.md"),
+                            "--metadata", str(attempt_dir / "metadata.json"),
+                            "--context", str(context_path),
+                            "--output", str(attempt_dir / "review-result.json"),
+                        ], cwd=repo_root, text=True, capture_output=True, timeout=300)
+                        (attempt_dir / "validation.log").write_text(
+                            validation.stdout + validation.stderr, encoding="utf-8")
+                        parsed = json.loads((attempt_dir / "review-result.json").read_text(encoding="utf-8"))
+                        review = parsed.get("review") or {}
+                        if validation.returncode == 0 and parsed.get("status") == "passed":
+                            result.update({"status": "passed", "score": review.get("visual_opportunity_score"),
+                                           "verdict": review.get("visual_verdict"),
+                                           "scorecard_validation_status": "valid",
+                                           "confirmed_upload_count": len(parsed.get("confirmed_uploaded_images", []))})
+                        else:
+                            result.update({"failure": "; ".join(parsed.get("errors", []))[:1000],
+                                           "scorecard_validation_status": parsed.get("scorecard_validation_status")})
+                    except Exception as exc:
+                        result["failure"] = f"{type(exc).__name__}: {exc}"[:1000]
+                        (attempt_dir / "failure.json").write_text(
+                            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    result["elapsed_seconds"] = round(time.time() - started, 1)
+                    replicates.append(result)
+                    (attempt_dir / "replicate-status.json").write_text(
+                        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             finally:
-                if context_browser is not None:
-                    context_browser.close()
-            result["elapsed_seconds"] = round(time.time() - started, 1)
-            replicates.append(result)
-            (attempt_dir / "replicate-status.json").write_text(
-                json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                context_browser.close()
 
     valid_reviews = []
     for replicate in replicates:
