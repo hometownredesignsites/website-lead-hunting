@@ -75,8 +75,11 @@ def main() -> int:
         six = {row["site_id"]: row for row in rows if row["condition"] == f"{prompt}_6"}
         shared = [site for site in set(four) & set(six)
                   if isinstance(four[site]["correct"], bool) and isinstance(six[site]["correct"], bool)]
+        paired_support = {label: sum(four[site]["human_label"] == label for site in shared)
+                          for label in BANDS}
         summary["paired_screenshot_effects"][prompt] = {
             "paired_complete_sites": len(shared),
+            "paired_human_label_support": paired_support,
             "four_correct_six_wrong": sum(four[s]["correct"] is True and six[s]["correct"] is False for s in shared),
             "four_wrong_six_correct": sum(four[s]["correct"] is False and six[s]["correct"] is True for s in shared),
             "same_correctness": sum(four[s]["correct"] == six[s]["correct"] for s in shared),

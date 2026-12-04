@@ -93,59 +93,80 @@ def _prepare_site(repo_root: Path, site: dict, run_id: str, output_dir: Path) ->
     for item in context["screenshots"]:
         if item["view"] == "mid":
             mid_positions[item["viewport"]] = int(item.get("source_top_px") or 0)
-    lower_records = []
-    for viewport, filename in (("desktop", "desktop_lower.jpg"), ("mobile", "mobile_lower.jpg")):
-        screenshot = (candidate.get("screenshots") or {}).get(viewport) or {}
-        source = resolve_screenshot(screenshot.get("path") or "", run_dir)
-        if source is None:
-            raise FileNotFoundError(f"Missing full-page {viewport} screenshot for {site_id}")
-        lower_records.append(_crop_lower(source, site_dir / filename, viewport, mid_positions[viewport]))
-    image_digests = {}
-    for name in STANDARD_FILES + LOWER_FILES:
-        digest = hashlib.sha256((site_dir / name).read_bytes()).hexdigest()
-        if digest in image_digests:
-            raise ValueError(f"{name} duplicates {image_digests[digest]} for {site_id}")
-        image_digests[digest] = name
+    standard_digests = {name: hashlib.sha256((site_dir / name).read_bytes()).hexdigest()
+                        for name in STANDARD_FILES}
+    duplicate_standard_groups = []
+    seen_standard = {}
+    for name, digest in standard_digests.items():
+        if digest in seen_standard:
+            duplicate_standard_groups.append([seen_standard[digest], name])
+        else:
+            seen_standard[digest] = name
 
-    context["screenshots"].extend(lower_records)
-    context_path.write_text(json.dumps(context, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    input_manifest_path = site_dir / "input-manifest.json"
-    input_manifest = json.loads(input_manifest_path.read_text(encoding="utf-8"))
-    input_manifest["context"] = context
-    input_manifest.setdefault("images", []).extend(lower_records)
-    input_manifest_path.write_text(json.dumps(input_manifest, ensure_ascii=False, indent=2) + "\n",
-                                   encoding="utf-8")
+    lower_records = []
+    six_view_error = None
+    try:
+        for viewport, filename in (("desktop", "desktop_lower.jpg"), ("mobile", "mobile_lower.jpg")):
+            screenshot = (candidate.get("screenshots") or {}).get(viewport) or {}
+            source = resolve_screenshot(screenshot.get("path") or "", run_dir)
+            if source is None:
+                raise FileNotFoundError(f"Missing full-page {viewport} screenshot for {site_id}")
+            lower_records.append(_crop_lower(source, site_dir / filename, viewport, mid_positions[viewport]))
+
+        lower_digests = {name: hashlib.sha256((site_dir / name).read_bytes()).hexdigest()
+                         for name in LOWER_FILES}
+        for name, digest in lower_digests.items():
+            match = next((standard for standard, standard_digest in standard_digests.items()
+                          if digest == standard_digest), None)
+            if match:
+                raise ValueError(f"{name} duplicates standard screenshot {match} for {site_id}")
+        if lower_digests[LOWER_FILES[0]] == lower_digests[LOWER_FILES[1]]:
+            raise ValueError(f"The two lower screenshots duplicate each other for {site_id}")
+    except Exception as exc:
+        six_view_error = f"{type(exc).__name__}: {exc}"[:800]
+        lower_records = []
+        for name in LOWER_FILES:
+            (site_dir / name).unlink(missing_ok=True)
+
+    if lower_records:
+        context["screenshots"].extend(lower_records)
+        context_path.write_text(json.dumps(context, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        input_manifest_path = site_dir / "input-manifest.json"
+        input_manifest = json.loads(input_manifest_path.read_text(encoding="utf-8"))
+        input_manifest["context"] = context
+        input_manifest.setdefault("images", []).extend(lower_records)
+        input_manifest_path.write_text(json.dumps(input_manifest, ensure_ascii=False, indent=2) + "\n",
+                                       encoding="utf-8")
 
     four_instructions = (site_dir / "instructions.txt").read_text(encoding="utf-8")
     four_prompt = (site_dir / "prompt.txt").read_text(encoding="utf-8")
     six_instructions = four_instructions
-    six_instructions = six_instructions.replace(
-        "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg and the supplied structured script audit;",
-        "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg, desktop_lower.jpg, mobile_lower.jpg and the supplied structured script audit;",
-    )
-    six_instructions = six_instructions.replace(
-        "for each visual factor cite the screenshot/view and concrete user impact",
-        "for each visual factor cite the screenshot/view and concrete user impact",
-    )
-    six_instructions = six_instructions.replace(
-        "Desktop observations:\n- <summary of both desktop views>\nMobile observations:\n- <summary of both mobile views>",
-        "Desktop lower observations:\n- <one observation tied to desktop_lower.jpg>\n"
-        "Mobile lower observations:\n- <one observation tied to mobile_lower.jpg>\n"
-        "Desktop observations:\n- <summary of the desktop views>\nMobile observations:\n- <summary of the mobile views>",
-    )
-    six_instructions = six_instructions.replace("four screenshots", "six screenshots")
-    if "desktop_lower.jpg" not in six_instructions or "Desktop lower observations:" not in six_instructions:
-        raise RuntimeError("Could not adapt the production rubric instructions for six views")
-    six_prompt = four_prompt.replace("four attached screenshots", "six attached screenshots")
-    six_prompt = six_prompt.replace("the four supplied screenshots", "the six supplied screenshots")
-    six_prompt += " Include desktop_lower.jpg and mobile_lower.jpg as additional page evidence.\n"
-
     (site_dir / "instructions_4.txt").write_text(four_instructions, encoding="utf-8")
     (site_dir / "prompt_4.txt").write_text(four_prompt, encoding="utf-8")
-    (site_dir / "instructions_6.txt").write_text(six_instructions, encoding="utf-8")
-    (site_dir / "prompt_6.txt").write_text(six_prompt, encoding="utf-8")
+    if lower_records:
+        six_instructions = four_instructions.replace(
+            "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg and the supplied structured script audit;",
+            "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg, desktop_lower.jpg, mobile_lower.jpg and the supplied structured script audit;",
+        ).replace(
+            "Desktop observations:\n- <summary of both desktop views>\nMobile observations:\n- <summary of both mobile views>",
+            "Desktop lower observations:\n- <one observation tied to desktop_lower.jpg>\n"
+            "Mobile lower observations:\n- <one observation tied to mobile_lower.jpg>\n"
+            "Desktop observations:\n- <summary of the desktop views>\nMobile observations:\n- <summary of the mobile views>",
+        ).replace("four screenshots", "six screenshots")
+        if "desktop_lower.jpg" not in six_instructions or "Desktop lower observations:" not in six_instructions:
+            raise RuntimeError("Could not adapt the production rubric instructions for six views")
+        six_prompt = four_prompt.replace("four attached screenshots", "six attached screenshots")
+        six_prompt = six_prompt.replace("the four supplied screenshots", "the six supplied screenshots")
+        six_prompt += " Include desktop_lower.jpg and mobile_lower.jpg as additional page evidence.\n"
+        (site_dir / "instructions_6.txt").write_text(six_instructions, encoding="utf-8")
+        (site_dir / "prompt_6.txt").write_text(six_prompt, encoding="utf-8")
+
     return {"site_id": site_id, "candidate_id": record["candidate_id"], "capture_run_key": run_key,
-            "site_check_status": record.get("site_check_status"), "screenshot_count": 6}
+            "site_check_status": record.get("site_check_status"),
+            "screenshot_count": 6 if lower_records else 4,
+            "six_view_eligible": bool(lower_records),
+            "six_view_exclusion_reason": six_view_error,
+            "duplicate_standard_screenshots": duplicate_standard_groups}
 
 
 def main() -> int:
@@ -176,22 +197,32 @@ def main() -> int:
         except Exception as exc:
             failures.append({"site_id": site["site_id"],
                              "error": f"{type(exc).__name__}: {exc}"[:800]})
+    conditions = ["baseline_4", "baseline_6", "rubric_4", "rubric_6", "fewshot_4", "fewshot_6"]
+    matrix_rows = []
+    for item in results:
+        for prompt in ("baseline", "rubric", "fewshot"):
+            matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_4"})
+            if item["six_view_eligible"]:
+                matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_6"})
     manifest = {"run_id": args.run_id, "sites": results,
-                "conditions": ["baseline_4", "baseline_6", "rubric_4", "rubric_6", "fewshot_4", "fewshot_6"],
+                "conditions": conditions,
+                "six_view_eligible_site_ids": [item["site_id"] for item in results if item["six_view_eligible"]],
                 "replicates_per_condition": 3,
                 "human_labels_included": False,
                 "capture_failures": failures}
     (output_dir / "experiment-capture-manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.github_output:
-        matrix = {"site_id": [item["site_id"] for item in results], "condition": manifest["conditions"]}
+        matrix = {"include": matrix_rows}
         with args.github_output.open("a", encoding="utf-8") as output:
             output.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
-    print(json.dumps({"sites_captured": len(results), "conditions": len(manifest["conditions"]),
-                      "capture_failures": failures,
-                      "replicates_per_condition": 3, "review_jobs": len(results) * len(manifest["conditions"]),
+    print(json.dumps({"sites_captured": len(results), "four_view_sites": len(results),
+                      "six_view_sites": len(manifest["six_view_eligible_site_ids"]),
+                      "conditions": conditions, "capture_failures": failures,
+                      "six_view_exclusions": [item for item in results if not item["six_view_eligible"]],
+                      "replicates_per_condition": 3, "review_jobs": len(matrix_rows),
                       "human_labels_included": False}, indent=2))
-    if not results:
+    if failures or len(results) != len(sites):
         return 1
     return 0
 

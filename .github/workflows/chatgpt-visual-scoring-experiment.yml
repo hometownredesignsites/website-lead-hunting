@@ -65,7 +65,7 @@ jobs:
       - name: Install pinned dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt
 
-      - name: Capture one matched six-view packet per site
+      - name: Prepare four-view cohort and eligible six-view packets
         id: prepare
         run: |
           python tools/prepare_visual_scoring_experiment.py \
@@ -75,6 +75,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Upload the fixed capture set
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: scoring-experiment-captures-${{ github.run_id }}
@@ -96,6 +97,9 @@ jobs:
     steps:
       - name: Check out experiment branch
         uses: actions/checkout@v5
+
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
 
       - name: Download the fixed capture set
         uses: actions/download-artifact@v7
@@ -153,7 +157,7 @@ jobs:
           completed = sum(row.get("status") == "complete" for row in rows)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("## Visual scoring experiment\n\n")
-              out.write("The run compared 4 vs 6 views and three prompt conditions on the same captured pages. Human labels were not sent to ChatGPT or stored in this public artifact.\n\n")
+          out.write("The run compares three prompt conditions on the nine-site four-view cohort. Six-view conditions run only where distinct desktop and mobile lower crops are available; use paired-site counts in the local report for 4-vs-6 comparisons. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
               out.write(f"- Complete site-condition groups: **{completed}/{len(rows)}**\n")
               out.write(f"- Incomplete groups: **{len(rows) - completed}**\n")
               out.write(f"- Review matrix result: **{os.environ.get('REVIEW_RESULT', 'unknown')}**\n")
