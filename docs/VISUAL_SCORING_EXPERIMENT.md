@@ -4,7 +4,7 @@ This branch runs a controlled pilot against nine websites already reviewed by a 
 
 ## Conditions
 
-Each site is captured once as desktop and mobile full-page screenshots. The four-view conditions run for all nine sites. The six-view conditions run only where both desktop and mobile lower-page crops add distinct content; short mobile pages without a scrollable lower view remain in the four-view cohort and are listed as six-view exclusions in the capture manifest. This keeps duplicated screenshots from masquerading as additional evidence. Every condition uses the same saved captures and three fresh, isolated ChatGPT browser contexts.
+Each site is captured once as desktop and mobile full-page screenshots. The four-view conditions run for all nine sites. The six-view conditions run only where both desktop and mobile lower-page crops add distinct content; short mobile pages without a scrollable lower view remain in the four-view cohort and are listed as six-view exclusions in the capture manifest. This keeps duplicated screenshots from masquerading as additional evidence. Every condition uses the same saved captures in a fresh, isolated ChatGPT browser context, with a new chat for each replicate.
 
 | Condition | Views | Prompt |
 |---|---:|---|
@@ -21,7 +21,7 @@ All conditions retain the same Python factor scorer and replicate aggregation ru
 
 ## Run and review
 
-Pushing this branch starts **ChatGPT visual scoring experiment**. It first tries one synthetic image upload without sending a prompt; if guest upload is blocked, the workflow stops before scoring. If preflight succeeds, it captures the cohort once, then runs baseline, rubric, and few-shot four-view conditions for all nine sites, plus the corresponding six-view conditions where distinct lower views exist. Each site-condition has three ChatGPT replicates; the expected matrix is smaller than the full 162-call Cartesian design when a page has no distinct mobile lower view. The review matrix uses at most two concurrent site-condition jobs. GitHub Actions artifacts retain screenshots and raw responses for seven days.
+Pushing this branch starts **ChatGPT visual scoring experiment**. The workflow captures the cohort once, then sends the actual site evidence through baseline, rubric, and few-shot four-view conditions for all nine sites, plus six-view conditions where distinct lower views exist. Six page views are packed into four labeled image attachments, staying within the guest uploader limit. Each site-condition has three ChatGPT replicates; the maximum matrix is 54 site-condition groups (162 replicates), with fewer six-view groups if a site has no distinct mobile lower view. The review matrix uses at most two concurrent site-condition jobs. GitHub Actions artifacts retain screenshots and raw responses for seven days.
 
 Human labels are kept in a local file and joined only after downloading the results. Do not add human labels to this public branch or the prompt. Compare exact labels and per-class confusion counts for all six conditions; report incomplete groups separately. The nine-site cohort is a small exploratory sample, not a statistically reliable estimate of general performance.
 
@@ -36,4 +36,4 @@ python tools/summarize_visual_scoring_experiment.py `
 
 The report includes exact accuracy, per-class precision/recall, confusion counts, paired 4-vs-6 correctness changes, and each replicate range and aggregation method. Keep both the label map and joined report outside this public repository.
 
-The GitHub Actions runner uses the repository's anonymous ChatGPT browser flow. If guest screenshot upload is unavailable there, the job artifacts will show the missing upload confirmations; a green workflow alone does not mean every condition completed.
+The GitHub Actions runner uses the repository's anonymous ChatGPT browser flow. Each real review records image upload confirmations and replicate validity; a green workflow alone does not mean every condition completed.

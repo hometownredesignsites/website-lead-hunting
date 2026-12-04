@@ -28,47 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container:
-      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
-      options: --user root
-    steps:
-      - name: Check out experiment branch
-        uses: actions/checkout@v5
-
-      - name: Install pinned dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
-
-      - name: Confirm guest image upload without sending a prompt
-        run: |
-          mkdir -p artifacts/preflight
-          python - <<'PY'
-          from PIL import Image
-          for index in range(4):
-              Image.new("RGB", (32, 32), (32 + index * 40, 128, 192)).save(
-                  f"artifacts/preflight/test-{index + 1}.png", format="PNG")
-          PY
-          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
-            python tools/chatgpt_image_attach_preflight.py \
-              --image artifacts/preflight/test-1.png \
-              --image artifacts/preflight/test-2.png \
-              --image artifacts/preflight/test-3.png \
-              --image artifacts/preflight/test-4.png \
-              --diagnostic-dir artifacts/preflight
-
-      - name: Upload guest preflight diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: guest-preflight-${{ github.run_id }}
-          path: artifacts/preflight/
-          if-no-files-found: ignore
-          retention-days: 2
-
   capture:
-    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -149,7 +109,7 @@ jobs:
           retention-days: 7
 
   summarize:
-    needs: [preflight, capture, review]
+    needs: [capture, review]
     if: always() && needs.capture.result == 'success'
     runs-on: ubuntu-24.04
     steps:
