@@ -177,7 +177,7 @@ jobs:
           completed = sum(row.get("status") == "complete" for row in rows)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("## Visual scoring experiment\n\n")
-              out.write("The run compares three prompt conditions on the nine-site four-view cohort. Six-view conditions run only where distinct desktop and mobile lower crops are available; use paired-site counts in the local report for 4-vs-6 comparisons. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
+              out.write("The run compares three prompt conditions across four-view and six-view evidence packets for the nine-site cohort. Six page views are represented by four labeled image attachments, with desktop and mobile mid/lower crops combined. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
               out.write(f"- Complete site-condition groups: **{completed}/{len(rows)}**\n")
               out.write(f"- Incomplete groups: **{len(rows) - completed}**\n")
               out.write(f"- Review matrix result: **{os.environ.get('REVIEW_RESULT', 'unknown')}**\n")
