@@ -124,7 +124,7 @@ jobs:
           path: artifacts/visual-scoring-experiment/initial
           merge-multiple: false
 
-      - name: Queue only composer-missing replicate slots
+      - name: Queue one retry for guest-page or sign-in blocks
         id: plan
         run: |
           python - <<'PY'
@@ -143,9 +143,12 @@ jobs:
                   and item.get("scorecard_validation_status") == "valid"
                   and isinstance(item.get("score"), int)
               }
-              composer_missing = any(item.get("status") == "composer_unavailable" for item in replicates)
+              guest_blocked = any(
+                  item.get("status") in {"composer_unavailable", "blocked_sign_in"}
+                  for item in replicates
+              )
               missing = [slot for slot in (1, 2, 3) if slot not in passed]
-              if composer_missing and missing:
+              if guest_blocked and missing:
                   include.append({
                       "site_id": row["site_id"],
                       "condition": row["condition"],
