@@ -36,7 +36,18 @@ jobs:
           Image.new("RGB", (32, 32), (32, 128, 192)).save("artifacts/preflight/test.png", format="PNG")
           PY
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
-            python tools/chatgpt_image_attach_preflight.py --image artifacts/preflight/test.png
+            python tools/chatgpt_image_attach_preflight.py \
+              --image artifacts/preflight/test.png \
+              --diagnostic-dir artifacts/preflight
+
+      - name: Upload guest preflight diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: guest-preflight-${{ github.run_id }}
+          path: artifacts/preflight/
+          if-no-files-found: ignore
+          retention-days: 2
 
   capture:
     needs: preflight
