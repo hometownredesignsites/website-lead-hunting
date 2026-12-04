@@ -6,6 +6,19 @@ on:
     branches:
       - codex/visual-score-experiment
   workflow_dispatch:
+    inputs:
+      pilot_site:
+        description: "Run only this site's review jobs (captures still include all nine sites)"
+        required: true
+        type: choice
+        default: all
+        options: [all, site-01, site-02, site-03, site-04, site-05, site-06, site-07, site-08, site-09]
+      pilot_condition:
+        description: "Run only this prompt and screenshot condition"
+        required: true
+        type: choice
+        default: all
+        options: [all, baseline_4, baseline_6, rubric_4, rubric_6, fewshot_4, fewshot_6]
 
 permissions:
   contents: read
@@ -72,6 +85,8 @@ jobs:
             --manifest config/visual_scoring_experiment_sites.json \
             --run-id "${{ github.run_id }}" \
             --output-dir artifacts/visual-scoring-experiment/captures \
+            --pilot-site "${{ inputs.pilot_site || 'all' }}" \
+            --pilot-condition "${{ inputs.pilot_condition || 'all' }}" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Upload the fixed capture set
@@ -157,7 +172,7 @@ jobs:
           completed = sum(row.get("status") == "complete" for row in rows)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("## Visual scoring experiment\n\n")
-          out.write("The run compares three prompt conditions on the nine-site four-view cohort. Six-view conditions run only where distinct desktop and mobile lower crops are available; use paired-site counts in the local report for 4-vs-6 comparisons. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
+              out.write("The run compares three prompt conditions on the nine-site four-view cohort. Six-view conditions run only where distinct desktop and mobile lower crops are available; use paired-site counts in the local report for 4-vs-6 comparisons. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
               out.write(f"- Complete site-condition groups: **{completed}/{len(rows)}**\n")
               out.write(f"- Incomplete groups: **{len(rows) - completed}**\n")
               out.write(f"- Review matrix result: **{os.environ.get('REVIEW_RESULT', 'unknown')}**\n")

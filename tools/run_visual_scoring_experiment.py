@@ -6,6 +6,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -72,22 +73,35 @@ def main() -> int:
     validator = repo_root / "tools" / "validate_chatgpt_visual_review.py"
     replicates = []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=False, args=["--disable-blink-features=AutomationControlled"])
-        try:
-            for replicate in (1, 2, 3):
-                attempt_dir = output_dir / f"replicate-{replicate}"
-                attempt_dir.mkdir()
-                result = {"replicate": replicate, "status": "failed", "score": None,
-                          "verdict": "uncertain", "failure": None}
-                started = time.time()
-                context_browser = None
-                try:
-                    context_browser = browser.new_context()
-                    page = context_browser.new_page()
+        for replicate in (1, 2, 3):
+            attempt_dir = output_dir / f"replicate-{replicate}"
+            attempt_dir.mkdir()
+            result = {"replicate": replicate, "status": "failed", "score": None,
+                      "verdict": "uncertain", "failure": None}
+            started = time.time()
+            context_browser = None
+            try:
+                with tempfile.TemporaryDirectory(prefix=f"chatgpt-experiment-{args.site_id}-{replicate}-") as profile:
+                    context_browser = playwright.chromium.launch_persistent_context(
+                        user_data_dir=profile,
+                        headless=False,
+                        args=["--disable-blink-features=AutomationControlled"],
+                    )
+                    page = context_browser.pages[0] if context_browser.pages else context_browser.new_page()
                     page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
                     page.wait_for_timeout(1000)
                     if not find_chat_composer(page, timeout_ms=15000):
-                        raise RuntimeError("Logged-out ChatGPT guest composer unavailable; no sign-in attempted")
+                        diagnostics = {
+                            "url": page.url,
+                            "title": page.title(),
+                            "body_text": page.locator("body").inner_text()[:10000],
+                        }
+                        (attempt_dir / "guest-page-diagnostics.json").write_text(
+                            json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        page.screenshot(path=str(attempt_dir / "guest-page-screenshot.png"), full_page=True)
+                        raise RuntimeError(
+                            "Logged-out ChatGPT guest composer unavailable; diagnostics saved; no sign-in attempted"
+                        )
                     response, metadata = run_stage_once(
                         page=page,
                         timeout_ms=120000,
@@ -125,19 +139,17 @@ def main() -> int:
                     else:
                         result.update({"failure": "; ".join(parsed.get("errors", []))[:1000],
                                        "scorecard_validation_status": parsed.get("scorecard_validation_status")})
-                except Exception as exc:
-                    result["failure"] = f"{type(exc).__name__}: {exc}"[:1000]
-                    (attempt_dir / "failure.json").write_text(
-                        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                finally:
-                    if context_browser is not None:
-                        context_browser.close()
-                result["elapsed_seconds"] = round(time.time() - started, 1)
-                replicates.append(result)
-                (attempt_dir / "replicate-status.json").write_text(
+            except Exception as exc:
+                result["failure"] = f"{type(exc).__name__}: {exc}"[:1000]
+                (attempt_dir / "failure.json").write_text(
                     json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        finally:
-            browser.close()
+            finally:
+                if context_browser is not None:
+                    context_browser.close()
+            result["elapsed_seconds"] = round(time.time() - started, 1)
+            replicates.append(result)
+            (attempt_dir / "replicate-status.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     valid_reviews = []
     for replicate in replicates:

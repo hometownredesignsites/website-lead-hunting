@@ -175,6 +175,11 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--github-output", type=Path)
+    parser.add_argument("--pilot-site", default="all",
+                        choices=["all"] + [f"site-{index:02d}" for index in range(1, 10)])
+    parser.add_argument("--pilot-condition", default="all",
+                        choices=["all", "baseline_4", "baseline_6", "rubric_4",
+                                 "rubric_6", "fewshot_4", "fewshot_6"])
     args = parser.parse_args()
 
     if not args.run_id.isalnum() or len(args.run_id) > 18:
@@ -204,10 +209,18 @@ def main() -> int:
             matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_4"})
             if item["six_view_eligible"]:
                 matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_6"})
+    if args.pilot_site != "all":
+        matrix_rows = [row for row in matrix_rows if row["site_id"] == args.pilot_site]
+    if args.pilot_condition != "all":
+        matrix_rows = [row for row in matrix_rows if row["condition"] == args.pilot_condition]
+    if not matrix_rows:
+        parser.error("pilot site/condition selection produced no review jobs")
     manifest = {"run_id": args.run_id, "sites": results,
                 "conditions": conditions,
                 "six_view_eligible_site_ids": [item["site_id"] for item in results if item["six_view_eligible"]],
                 "replicates_per_condition": 3,
+                "pilot_site": args.pilot_site,
+                "pilot_condition": args.pilot_condition,
                 "human_labels_included": False,
                 "capture_failures": failures}
     (output_dir / "experiment-capture-manifest.json").write_text(
