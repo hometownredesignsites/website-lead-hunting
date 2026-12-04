@@ -46,11 +46,16 @@ jobs:
           mkdir -p artifacts/preflight
           python - <<'PY'
           from PIL import Image
-          Image.new("RGB", (32, 32), (32, 128, 192)).save("artifacts/preflight/test.png", format="PNG")
+          for index in range(4):
+              Image.new("RGB", (32, 32), (32 + index * 40, 128, 192)).save(
+                  f"artifacts/preflight/test-{index + 1}.png", format="PNG")
           PY
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
             python tools/chatgpt_image_attach_preflight.py \
-              --image artifacts/preflight/test.png \
+              --image artifacts/preflight/test-1.png \
+              --image artifacts/preflight/test-2.png \
+              --image artifacts/preflight/test-3.png \
+              --image artifacts/preflight/test-4.png \
               --diagnostic-dir artifacts/preflight
 
       - name: Upload guest preflight diagnostics

@@ -34,14 +34,33 @@ Apply these examples as evidence-to-severity demonstrations. Do not copy their c
 
 
 def selected_files(site_dir: Path, image_count: int) -> tuple[list[Path], list[dict]]:
-    names = STANDARD_FILES + (LOWER_FILES if image_count == 6 else ())
+    names = (STANDARD_FILES if image_count == 4 else
+             ("desktop_top.jpg", "desktop_mid_lower.jpg", "mobile_top.jpg", "mobile_mid_lower.jpg"))
     files = [site_dir / name for name in names]
     if any(not path.is_file() for path in files):
         raise FileNotFoundError("One or more expected experiment screenshots are missing")
     context = json.loads((site_dir / "candidate-context.json").read_text(encoding="utf-8"))
-    context["screenshots"] = [item for item in context.get("screenshots", [])
-                              if item.get("filename") in names]
-    if {item.get("filename") for item in context["screenshots"]} != set(names):
+    if image_count == 6:
+        source_screenshots = context.get("screenshots", [])
+        by_name = {item.get("filename"): item for item in source_screenshots}
+        desktop_panel = dict(by_name.get("desktop_mid.jpg") or {})
+        mobile_panel = dict(by_name.get("mobile_mid.jpg") or {})
+        desktop_panel.update({"filename": "desktop_mid_lower.jpg", "view": "mid_and_lower",
+                              "panel_views": ["mid", "lower"]})
+        mobile_panel.update({"filename": "mobile_mid_lower.jpg", "view": "mid_and_lower",
+                             "panel_views": ["mid", "lower"]})
+        context["screenshots"] = [
+            by_name.get("desktop_top.jpg"),
+            desktop_panel if desktop_panel.get("viewport") == "desktop" else None,
+            by_name.get("mobile_top.jpg"),
+            mobile_panel if mobile_panel.get("viewport") == "mobile" else None,
+        ]
+        context["visual_view_count"] = 6
+    else:
+        context["screenshots"] = [item for item in context.get("screenshots", [])
+                                  if item.get("filename") in names]
+        context["visual_view_count"] = 4
+    if any(item is None for item in context["screenshots"]) or {item.get("filename") for item in context["screenshots"]} != set(names):
         raise ValueError("Candidate context does not match the selected screenshot condition")
     return files, context
 

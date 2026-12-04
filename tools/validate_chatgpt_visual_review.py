@@ -120,14 +120,14 @@ def main() -> int:
                       if item.get("status") == "uploaded"}
     expected_names = {item.get("filename") for item in context.get("screenshots", [])}
     standard_names = {"desktop_top.jpg", "desktop_mid.jpg", "mobile_top.jpg", "mobile_mid.jpg"}
-    six_view_names = standard_names | {"desktop_lower.jpg", "mobile_lower.jpg"}
+    six_view_names = {"desktop_top.jpg", "desktop_mid_lower.jpg", "mobile_top.jpg", "mobile_mid_lower.jpg"}
     expected_layout = expected_names in (standard_names, six_view_names)
     screenshots_confirmed = (
         expected_layout
         and uploaded_names == expected_names
         and len(attachment_records) == len(expected_names)
     )
-    six_views = expected_names == six_view_names
+    six_views = expected_names == six_view_names and context.get("visual_view_count") == 6
     errors: list[str] = []
     if not review:
         errors.append("response has no parseable JSON object or labeled assessment scorecard")
@@ -227,9 +227,9 @@ def main() -> int:
                 if not review.get(key):
                     errors.append(f"{key} must be non-empty when lower-page screenshots are attached")
     if uploaded_names != expected_names or len(attachment_records) != len(expected_names):
-        errors.append("all expected desktop/mobile top and mid screenshots were not confirmed uploaded")
+        errors.append("all expected screenshots/composite attachments were not confirmed uploaded")
     if not expected_layout:
-        errors.append("candidate context must list exactly either the four standard screenshots or those four plus desktop/mobile lower screenshots")
+        errors.append("candidate context must list exactly four standard-view attachments or four attachments containing six labeled views")
 
     if isinstance(review, dict) and errors:
         review["review_execution_status"] = "completed"

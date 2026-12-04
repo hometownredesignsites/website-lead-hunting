@@ -11,7 +11,7 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 try:
     from .capture_direct_site import capture_one
@@ -57,6 +57,38 @@ def _crop_lower(source: Path, output: Path, viewport: str, mid_top: int) -> dict
             "height": crop_height,
             "bytes": output.stat().st_size,
         }
+
+
+def _compose_mid_lower(mid_path: Path, lower_path: Path, output: Path, viewport: str) -> dict:
+    """Pack two labeled page views into one guest-upload attachment."""
+    band_height = 42
+    gap = 10
+    with Image.open(mid_path) as mid_image, Image.open(lower_path) as lower_image:
+        mid = mid_image.convert("RGB")
+        lower = lower_image.convert("RGB")
+        if mid.width != lower.width:
+            raise ValueError(f"{viewport} mid/lower widths do not match")
+        width = mid.width
+        height = band_height * 2 + gap + mid.height + lower.height
+        sheet = Image.new("RGB", (width, height), "white")
+        draw = ImageDraw.Draw(sheet)
+        try:
+            font = ImageFont.truetype("DejaVuSans.ttf", 20)
+        except OSError:
+            font = ImageFont.load_default()
+        y = 0
+        for label, panel in (("MID-PAGE VIEW", mid), ("LOWER-PAGE VIEW", lower)):
+            draw.rectangle((0, y, width, y + band_height), fill=(24, 39, 58))
+            draw.text((14, y + 9), label, fill="white", font=font)
+            y += band_height
+            sheet.paste(panel, (0, y))
+            y += panel.height + gap
+        sheet.save(output, format="JPEG", quality=92, optimize=True)
+        with Image.open(output) as check:
+            check.verify()
+    return {"viewport": viewport, "view": "mid_and_lower", "filename": output.name,
+            "panel_views": ["mid", "lower"], "width": width, "height": height,
+            "bytes": output.stat().st_size, "capture_target": "labeled vertical composite of two distinct viewport crops"}
 
 
 def _prepare_site(repo_root: Path, site: dict, run_id: str, output_dir: Path) -> dict:
@@ -129,12 +161,20 @@ def _prepare_site(repo_root: Path, site: dict, run_id: str, output_dir: Path) ->
             (site_dir / name).unlink(missing_ok=True)
 
     if lower_records:
+        desktop_composite = _compose_mid_lower(site_dir / "desktop_mid.jpg", site_dir / "desktop_lower.jpg",
+                                               site_dir / "desktop_mid_lower.jpg", "desktop")
+        mobile_composite = _compose_mid_lower(site_dir / "mobile_mid.jpg", site_dir / "mobile_lower.jpg",
+                                              site_dir / "mobile_mid_lower.jpg", "mobile")
         context["screenshots"].extend(lower_records)
+        context["visual_view_count"] = 6
+        context["guest_upload_attachments_for_six_views"] = [
+            "desktop_top.jpg", "desktop_mid_lower.jpg", "mobile_top.jpg", "mobile_mid_lower.jpg"]
+        context["composite_attachments"] = [desktop_composite, mobile_composite]
         context_path.write_text(json.dumps(context, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         input_manifest_path = site_dir / "input-manifest.json"
         input_manifest = json.loads(input_manifest_path.read_text(encoding="utf-8"))
         input_manifest["context"] = context
-        input_manifest.setdefault("images", []).extend(lower_records)
+        input_manifest.setdefault("images", []).extend(lower_records + [desktop_composite, mobile_composite])
         input_manifest_path.write_text(json.dumps(input_manifest, ensure_ascii=False, indent=2) + "\n",
                                        encoding="utf-8")
 
@@ -146,18 +186,26 @@ def _prepare_site(repo_root: Path, site: dict, run_id: str, output_dir: Path) ->
     if lower_records:
         six_instructions = four_instructions.replace(
             "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg and the supplied structured script audit;",
-            "Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg, desktop_lower.jpg, mobile_lower.jpg and the supplied structured script audit;",
+            "Use only desktop_top.jpg, desktop_mid_lower.jpg, mobile_top.jpg, mobile_mid_lower.jpg and the supplied structured script audit. The mid_lower files each contain two labeled panels: a mid-page crop followed by a lower-page crop; assess six visible views across these four attachments.",
         ).replace(
-            "Desktop observations:\n- <summary of both desktop views>\nMobile observations:\n- <summary of both mobile views>",
-            "Desktop lower observations:\n- <one observation tied to desktop_lower.jpg>\n"
-            "Mobile lower observations:\n- <one observation tied to mobile_lower.jpg>\n"
-            "Desktop observations:\n- <summary of the desktop views>\nMobile observations:\n- <summary of the mobile views>",
-        ).replace("four screenshots", "six screenshots")
-        if "desktop_lower.jpg" not in six_instructions or "Desktop lower observations:" not in six_instructions:
+            "Desktop mid observations:\n- <one observation tied to desktop_mid.jpg and page-flow evidence>",
+            "Desktop mid observations:\n- <one observation tied to the MID-PAGE VIEW panel in desktop_mid_lower.jpg>\n"
+            "Desktop lower observations:\n- <one observation tied to the LOWER-PAGE VIEW panel in desktop_mid_lower.jpg>",
+        ).replace(
+            "Mobile mid observations:\n- <one observation tied to mobile_mid.jpg and page-flow evidence>",
+            "Mobile mid observations:\n- <one observation tied to the MID-PAGE VIEW panel in mobile_mid_lower.jpg>\n"
+            "Mobile lower observations:\n- <one observation tied to the LOWER-PAGE VIEW panel in mobile_mid_lower.jpg>",
+        ).replace("four supplied screenshots", "six labeled screenshot panels in four supplied attachments")
+        six_instructions = six_instructions.replace(
+            "<summary of both desktop views>", "<summary of desktop top, mid, and lower views>"
+        ).replace("<summary of both mobile views>", "<summary of mobile top, mid, and lower views>")
+        if "desktop_mid_lower.jpg" not in six_instructions or "Desktop lower observations:" not in six_instructions:
             raise RuntimeError("Could not adapt the production rubric instructions for six views")
-        six_prompt = four_prompt.replace("four attached screenshots", "six attached screenshots")
-        six_prompt = six_prompt.replace("the four supplied screenshots", "the six supplied screenshots")
-        six_prompt += " Include desktop_lower.jpg and mobile_lower.jpg as additional page evidence.\n"
+        six_prompt = ("Assess the six labeled screenshot panels contained in four attached images under the rubric. "
+                      "Read both the MID-PAGE VIEW and LOWER-PAGE VIEW panels in desktop_mid_lower.jpg and "
+                      "mobile_mid_lower.jpg as separate page views. Match each panel to its viewport, cite the "
+                      "specific panel in observations, and use structured context.script_audit only for "
+                      "broken_images and interactions. Return the required labeled text only, with no score or verdict.")
         (site_dir / "instructions_6.txt").write_text(six_instructions, encoding="utf-8")
         (site_dir / "prompt_6.txt").write_text(six_prompt, encoding="utf-8")
 
