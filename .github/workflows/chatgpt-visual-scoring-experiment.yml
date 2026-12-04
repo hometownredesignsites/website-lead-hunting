@@ -63,7 +63,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  review:
+  review_initial:
     needs: capture
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -108,14 +108,158 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Fail job when three valid replicates were not produced
-        if: always() && steps.score.outcome != 'success'
+
+  prepare_guest_retries:
+    needs: [capture, review_initial]
+    if: always() && needs.capture.result == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      has_retries: ${{ steps.plan.outputs.has_retries }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Download initial condition results
+        uses: actions/download-artifact@v7
+        with:
+          pattern: scoring-experiment-result-*-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/initial
+          merge-multiple: false
+
+      - name: Queue only composer-missing replicate slots
+        id: plan
         run: |
-          echo "This condition did not produce three valid replicate scorecards. See the uploaded artifact for diagnostics."
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("artifacts/visual-scoring-experiment/initial")
+          include = []
+          for path in root.rglob("condition-result.json"):
+              row = json.loads(path.read_text(encoding="utf-8"))
+              replicates = row.get("replicates", [])
+              passed = {
+                  item.get("replicate") for item in replicates
+                  if item.get("status") == "passed"
+                  and item.get("scorecard_validation_status") == "valid"
+                  and isinstance(item.get("score"), int)
+              }
+              composer_missing = any(item.get("status") == "composer_unavailable" for item in replicates)
+              missing = [slot for slot in (1, 2, 3) if slot not in passed]
+              if composer_missing and missing:
+                  include.append({
+                      "site_id": row["site_id"],
+                      "condition": row["condition"],
+                      "replicate_indices": ",".join(map(str, missing)),
+                  })
+          matrix = {"include": include or [{"site_id": "none", "condition": "baseline_4", "replicate_indices": "1"}]}
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("has_retries=" + ("true" if include else "false") + "\n")
+              output.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
+          print(json.dumps({"queued_composer_retries": include}, indent=2))
+          PY
+
+  retry_guest_composer:
+    needs: [capture, prepare_guest_retries]
+    if: needs.prepare_guest_retries.outputs.has_retries == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --user root
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.prepare_guest_retries.outputs.matrix) }}
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Download the fixed capture set
+        uses: actions/download-artifact@v7
+        with:
+          name: scoring-experiment-captures-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/captures
+
+      - name: Wait before opening a fresh guest session
+        run: sleep 180
+
+      - name: Retry only missing replicate slots in a fresh job
+        id: retry
+        continue-on-error: true
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            python tools/run_visual_scoring_experiment.py \
+              --captures-dir artifacts/visual-scoring-experiment/captures \
+              --site-id "${{ matrix.site_id }}" \
+              --condition "${{ matrix.condition }}" \
+              --replicate-indices "${{ matrix.replicate_indices }}" \
+              --output-dir "artifacts/visual-scoring-experiment/retries/${{ matrix.site_id }}-${{ matrix.condition }}"
+
+      - name: Upload delayed retry results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scoring-experiment-retry-${{ matrix.site_id }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/retries/${{ matrix.site_id }}-${{ matrix.condition }}/
+          if-no-files-found: warn
+          retention-days: 7
+
+  validate:
+    needs: [capture, review_initial, prepare_guest_retries, retry_guest_composer]
+    if: always() && needs.capture.result == 'success'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.capture.outputs.matrix) }}
+    steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
+      - name: Download initial condition results
+        uses: actions/download-artifact@v7
+        with:
+          name: scoring-experiment-result-${{ matrix.site_id }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/initial
+
+      - name: Download delayed retry results when available
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: scoring-experiment-retry-${{ matrix.site_id }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/retry
+
+      - name: Merge attempts and require three validated scorecards
+        id: merge
+        continue-on-error: true
+        run: |
+          python tools/merge_visual_scoring_experiment_results.py \
+            --initial-dir artifacts/visual-scoring-experiment/initial \
+            --retry-dir artifacts/visual-scoring-experiment/retry \
+            --site-id "${{ matrix.site_id }}" \
+            --condition "${{ matrix.condition }}" \
+            --output-dir artifacts/visual-scoring-experiment/final
+
+      - name: Upload final validated condition result
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scoring-experiment-final-${{ matrix.site_id }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: artifacts/visual-scoring-experiment/final/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Fail unless three valid scorecards exist
+        if: always() && steps.merge.outcome != 'success'
+        run: |
+          echo "This condition did not produce three valid replicate scorecards after the bounded retry."
           exit 1
 
   summarize:
-    needs: [capture, review]
+    needs: [capture, validate]
     if: always() && needs.capture.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -126,13 +270,13 @@ jobs:
         uses: actions/download-artifact@v7
         continue-on-error: true
         with:
-          pattern: scoring-experiment-result-*-${{ github.run_id }}
+          pattern: scoring-experiment-final-*-${{ github.run_id }}
           path: artifacts/visual-scoring-experiment/results
           merge-multiple: false
 
       - name: Summarize coverage without exposing human labels
         env:
-          REVIEW_RESULT: ${{ needs.review.result }}
+          REVIEW_RESULT: ${{ needs.validate.result }}
         run: |
           python - <<'PY'
           import json, os
