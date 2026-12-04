@@ -242,9 +242,15 @@ def main() -> int:
     if len(set(site_ids)) != 9 or any(not str(site_id).startswith("site-") for site_id in site_ids):
         parser.error("site IDs must be unique and anonymized (site-XX)")
 
+    sites_to_capture = sites
+    if args.pilot_site != "all":
+        sites_to_capture = [site for site in sites if site.get("site_id") == args.pilot_site]
+        if not sites_to_capture:
+            parser.error(f"pilot site {args.pilot_site} is not present in the manifest")
+
     results = []
     failures = []
-    for site in sites:
+    for site in sites_to_capture:
         try:
             results.append(_prepare_site(repo_root, site, args.run_id, output_dir))
         except Exception as exc:
@@ -283,7 +289,7 @@ def main() -> int:
                       "six_view_exclusions": [item for item in results if not item["six_view_eligible"]],
                       "replicates_per_condition": 3, "review_jobs": len(matrix_rows),
                       "human_labels_included": False}, indent=2))
-    if failures or len(results) != len(sites):
+    if failures or len(results) != len(sites_to_capture):
         return 1
     return 0
 

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       pilot_site:
-        description: "Run only this site's review jobs (captures still include all nine sites)"
+        description: "Capture and review only this site (or all nine sites)"
         required: true
         type: choice
         default: all
