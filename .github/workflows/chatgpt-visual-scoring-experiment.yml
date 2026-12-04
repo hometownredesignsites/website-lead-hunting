@@ -51,7 +51,7 @@ jobs:
             --run-id "${{ github.run_id }}" \
             --output-dir artifacts/visual-scoring-experiment/captures \
             --pilot-site "${{ inputs.pilot_site || (contains(github.event.head_commit.message, '[pilot]') && 'site-01') || 'all' }}" \
-            --pilot-condition "${{ inputs.pilot_condition || (contains(github.event.head_commit.message, '[pilot]') && 'baseline_6') || 'all' }}" \
+            --pilot-condition "${{ inputs.pilot_condition || (contains(github.event.head_commit.message, '[pilot]') && 'baseline_4') || 'all' }}" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Upload the fixed capture set
@@ -72,7 +72,7 @@ jobs:
       options: --user root
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix: ${{ fromJson(needs.capture.outputs.matrix) }}
     steps:
       - name: Check out experiment branch
@@ -107,6 +107,12 @@ jobs:
           path: artifacts/visual-scoring-experiment/results/${{ matrix.site_id }}-${{ matrix.condition }}/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Fail job when three valid replicates were not produced
+        if: always() && steps.score.outcome != 'success'
+        run: |
+          echo "This condition did not produce three valid replicate scorecards. See the uploaded artifact for diagnostics."
+          exit 1
 
   summarize:
     needs: [capture, review]
