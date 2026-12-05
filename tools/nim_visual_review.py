@@ -70,7 +70,11 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
             '"substantial_content_precedes":"yes|no|unclear","evidence":"..."},'
             '"mobile_overflow":{"choice":"yes|no|unclear","evidence":"..."},'
             '"image_text_obstruction":{"choice":"yes|no|unclear","evidence":"..."},'
-            '"large_blank_section_gap":{"choice":"yes|no|unclear","evidence":"..."}}'
+            '"large_blank_section_gap":{"choice":"yes|no|unclear","evidence":"..."},'
+            '"visual_gap_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+            '"text_legibility_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+            '"mobile_compression_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+            '"placeholder_severity":{"choice":"none|minor|moderate|severe","evidence":"..."}}'
             "\nConfidence must be a number from 0 to 1. Evidence must name a visible cue and screenshot "
             "area. Do not provide an overall score or verdict; Python calculates them."
         ),
@@ -201,6 +205,14 @@ def validate_calibration_cues(parsed: dict) -> dict:
         elif str(item.get("choice") or "").casefold() not in {"yes", "no", "unclear"}:
             raise ValueError(f"NVIDIA NIM returned invalid {cue} choice.")
         cues[cue] = item
+    for cue in ("visual_gap_severity", "text_legibility_severity",
+                "mobile_compression_severity", "placeholder_severity"):
+        item = parsed.get(cue)
+        if (not isinstance(item, dict)
+                or str(item.get("choice") or "").casefold() not in POINTS
+                or not str(item.get("evidence") or "").strip()):
+            raise ValueError(f"NVIDIA NIM omitted valid {cue} evidence.")
+        cues[cue] = item
     return cues
 
 
@@ -230,12 +242,24 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         "image_text_obstruction: yes only when text/UI substantially covers important imagery. Cite screenshot and covered content.\n"
         "large_blank_section_gap: yes only when a visible project/gallery heading is followed by no project photo and a mostly empty "
         "region occupying more than half the remaining mid screenshot. Cite heading and view.\n"
+        "visual_gap_severity: none|minor|moderate|severe for repeated unusually large empty intervals between page sections "
+        "that visibly disrupt the content flow; normal spacing is none. Severe means multiple large gaps make the page feel broken or difficult to follow.\n"
+        "text_legibility_severity: none|minor|moderate|severe for visible small, low-contrast, or densely packed text; severe means "
+        "the text is not practically readable at the shown viewport. Cite the view and text.\n"
+        "mobile_compression_severity: none|minor|moderate|severe when mobile content is squeezed into a narrow strip or important content "
+        "is clipped/crowded; severe means the layout materially prevents reading or use. Do not use document-width measurements. Cite visible evidence.\n"
+        "placeholder_severity: none|minor|moderate|severe for visible blank logos, image placeholders, or empty service cards that interrupt "
+        "the composition; severe means pervasive placeholders dominate multiple sections. Cite evidence.\n"
         "Return one JSON object only, with this exact shape and no additional prose: "
         '{"project_timing":{"top_examples":"none|one|multiple|unclear","mid_new_gallery":"yes|no|unclear",'
         '"substantial_content_precedes":"yes|no|unclear","evidence":"..."},'
         '"mobile_overflow":{"choice":"yes|no|unclear","evidence":"..."},'
         '"image_text_obstruction":{"choice":"yes|no|unclear","evidence":"..."},'
-        '"large_blank_section_gap":{"choice":"yes|no|unclear","evidence":"..."}}'
+        '"large_blank_section_gap":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"visual_gap_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+        '"text_legibility_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+        '"mobile_compression_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+        '"placeholder_severity":{"choice":"none|minor|moderate|severe","evidence":"..."}}'
     )
     content = [{"type": "text", "text": prompt}]
     for name in ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid"):

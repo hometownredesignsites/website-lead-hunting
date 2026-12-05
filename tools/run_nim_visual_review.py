@@ -105,16 +105,47 @@ def apply_visual_calibration(nim: dict, record: dict, review_dir: Path) -> dict:
     overflow_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("mobile_overflow", {}).get("choice") == "yes")
     obstruction_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("image_text_obstruction", {}).get("choice") == "yes")
     blank_gap_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("large_blank_section_gap", {}).get("choice") == "yes")
+    severity_cues = ("visual_gap_severity", "text_legibility_severity",
+                     "mobile_compression_severity", "placeholder_severity")
+    severity_counts = {
+        cue: {
+            "moderate_or_severe": sum(
+                1 for rep in reps
+                if ((rep.get("calibration_cues") or {}).get(cue) or {}).get("choice") in {"moderate", "severe"}
+            ),
+            "severe": sum(
+                1 for rep in reps
+                if ((rep.get("calibration_cues") or {}).get(cue) or {}).get("choice") == "severe"
+            ),
+        }
+        for cue in severity_cues
+    }
+    broad_visual_issue_replicates = sum(
+        1 for rep in reps
+        if any(((rep.get("calibration_cues") or {}).get(cue) or {}).get("choice") in {"moderate", "severe"}
+               for cue in severity_cues)
+    )
+    severe_disruption_replicates = sum(
+        1 for rep in reps
+        if sum(((rep.get("calibration_cues") or {}).get(cue) or {}).get("choice") == "severe"
+               for cue in severity_cues) >= 2
+        or any(((rep.get("calibration_cues") or {}).get(cue) or {}).get("choice") == "severe"
+               for cue in ("text_legibility_severity", "mobile_compression_severity"))
+    )
     low_floors = []
     high_floors = []
     if blank_gap_count >= 2:
         low_floors.append("repeated large blank gap after a visible content heading")
     if (record.get("hero_media") or {}).get("status") == "present" and late_gallery_count >= 2:
         low_floors.append("supporting image gallery first appears after substantial page scroll")
-    if (record.get("hero_media") or {}).get("status") == "present" and overflow_count >= 2:
+    if overflow_count >= 2:
         low_floors.append("repeatedly confirmed mobile viewport overflow")
+    if broad_visual_issue_replicates >= 2:
+        low_floors.append("repeated moderate-or-severe visual gaps, text legibility, mobile compression, or placeholders")
     if obstruction_count >= 2:
         high_floors.append("text or UI substantially obscures important imagery in multiple views")
+    if severe_disruption_replicates >= 2:
+        high_floors.append("repeated severe visual flow, text legibility, mobile compression, or placeholder problems")
     before = int(nim["score"])
     if low_floors and nim["score"] < 50:
         nim["score"] = 50
@@ -131,6 +162,9 @@ def apply_visual_calibration(nim: dict, record: dict, review_dir: Path) -> dict:
         "mobile_overflow_yes_replicates": overflow_count,
         "image_text_obstruction_yes_replicates": obstruction_count,
         "large_blank_section_gap_yes_replicates": blank_gap_count,
+        "visual_severity_cue_replicates": severity_counts,
+        "broad_visual_issue_replicates": broad_visual_issue_replicates,
+        "severe_visual_disruption_replicates": severe_disruption_replicates,
         "applied_low_medium_floors": low_floors,
         "applied_high_floors": high_floors,
     }
