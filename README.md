@@ -159,6 +159,10 @@ The `testing/nim-visual-calibration` branch is an isolated calibration path. It 
 
 The current review and checkpoint path was verified by [GitHub Actions visual review run #7](https://github.com/hometownredesignsites/website-lead-hunting/actions/runs/41565515143): one candidate received a validated scorecard, the merge job committed it, and the job summary reported candidate outcome counts. Screenshots remain only in the short-lived Actions artifact.
 
+### Experimental v9 cohort calibration
+
+The manually dispatched **NIM calibration cohort experiment** workflow runs a separate v9 question set against either the private `local_v6` control cohort or the capture-valid `lead_finder` cohort. The local control uses the original four screenshots per site; the Lead Finder cohort uses six views, adding desktop/mobile lower-page crops. The runner reads only each candidate's business name, URL, screenshots, and capture manifest. Human labels and notes are stored in a separate private file and are not read by the runner or sent to NIM. Detailed replicate cue answers and evidence are committed to the private operations repository under `development_v9_lower_views/results/`. Run `local_v6` first, then `lead_finder`; keep the existing v6 scorer as the production baseline until the local control remains 11/11 and every capture-valid Lead Finder label matches.
+
 ## Recent live validation
 
 - **Historical paired Christie's review:** [ChatGPT run 41771379776](https://github.com/hometownredesignsites/website-lead-hunting/actions/runs/41771379776) and [Duck.ai run 41771342547](https://github.com/hometownredesignsites/website-lead-hunting/actions/runs/41771342547) used the previous issue-cluster formula. These results predate the fixed-factor scorecard and are not evidence that the new scoring is calibrated; rerun both providers with the factor rubric before comparing them.
