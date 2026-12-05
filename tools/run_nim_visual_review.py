@@ -72,6 +72,71 @@ def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     return reviews
 
 
+def apply_visual_calibration(nim: dict, record: dict, review_dir: Path) -> dict:
+    """Apply the v6 visual-only consensus floors to the three NIM replicates."""
+    manifest_path = review_dir / "website-review" / "input-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    images = manifest.get("images") or []
+    page_flow = {}
+    for item in images:
+        if item.get("view") != "mid":
+            continue
+        viewport = item.get("viewport")
+        dimensions_height = (item.get("source_dimensions") or {}).get("height")
+        scrollable_height = item.get("scrollable_height_px")
+        top = item.get("source_top_px")
+        # For fresh viewport recaptures source_dimensions is only the crop size;
+        # adding the scrollable range estimates the full source page height.
+        height = (int(scrollable_height) + int(dimensions_height)
+                  if scrollable_height is not None and dimensions_height
+                  else int(dimensions_height or 0))
+        if viewport and height and top is not None:
+            page_flow[viewport] = {"source_top_px": int(top), "page_height_px": int(height),
+                                   "percent_down_page": round(100 * int(top) / int(height))}
+    late_count = sum(1 for item in page_flow.values() if item["percent_down_page"] >= 40)
+    reps = nim.get("replicates") or []
+    late_gallery_count = sum(
+        1 for rep in reps
+        if (rep.get("calibration_cues") or {}).get("project_timing", {}).get("top_examples") in {"none", "one"}
+        and (rep.get("calibration_cues") or {}).get("project_timing", {}).get("mid_new_gallery") == "yes"
+        and (rep.get("calibration_cues") or {}).get("project_timing", {}).get("substantial_content_precedes") == "yes"
+        and late_count >= 1
+    )
+    overflow_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("mobile_overflow", {}).get("choice") == "yes")
+    obstruction_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("image_text_obstruction", {}).get("choice") == "yes")
+    blank_gap_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("large_blank_section_gap", {}).get("choice") == "yes")
+    low_floors = []
+    high_floors = []
+    if blank_gap_count >= 2:
+        low_floors.append("repeated large blank gap after a visible content heading")
+    if (record.get("hero_media") or {}).get("status") == "present" and late_gallery_count >= 2:
+        low_floors.append("supporting image gallery first appears after substantial page scroll")
+    if (record.get("hero_media") or {}).get("status") == "present" and overflow_count >= 2:
+        low_floors.append("repeatedly confirmed mobile viewport overflow")
+    if obstruction_count >= 2:
+        high_floors.append("text or UI substantially obscures important imagery in multiple views")
+    before = int(nim["score"])
+    if low_floors and nim["score"] < 50:
+        nim["score"] = 50
+        nim["verdict"] = "medium"
+    if high_floors and nim["score"] < 75:
+        nim["score"] = 75
+        nim["verdict"] = "high"
+    nim["calibration"] = {
+        "version": "visual-only-v6",
+        "score_before_floors": before,
+        "page_flow": page_flow,
+        "late_mid_viewports": late_count,
+        "late_gallery_replicates": late_gallery_count,
+        "mobile_overflow_yes_replicates": overflow_count,
+        "image_text_obstruction_yes_replicates": obstruction_count,
+        "large_blank_section_gap_yes_replicates": blank_gap_count,
+        "applied_low_medium_floors": low_floors,
+        "applied_high_floors": high_floors,
+    }
+    return nim
+
+
 def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) -> dict:
     result_path = review_dir / "website-review" / "review-result.json"
     envelope_path = review_dir / "review-envelope.json"
@@ -106,17 +171,31 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             shutil.copyfile(standard_dir / f"{name}.jpg", nim_dir / f"{name}.jpg")
         prepare_bottom_views(run_dir, candidate_id, nim_dir)
         chatgpt_replicates = chatgpt_attempt_reviews(review_dir, result)
-        audit_factors = (chatgpt_replicates[0].get("factor_assessments")
-                         if chatgpt_replicates else
-                         (review.get("factor_assessments")))
+        # Calibration labels are visual-design only; exclude automated technical factors.
+        audit_factors = {
+            key: {"state": "not_applicable", "severity": None, "source": "script_audit",
+                  "evidence": "Excluded because calibration labels measure visual design only."}
+            for key in ("broken_images", "interactions")
+        }
+        manifest_path = review_dir / "website-review" / "input-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+        page_flow_context = json.dumps([
+            {"viewport": item.get("viewport"), "source_top_px": item.get("source_top_px"),
+             "source_dimensions": item.get("source_dimensions")}
+            for item in manifest.get("images", []) if item.get("view") == "mid"
+        ], ensure_ascii=False)
         nim = evaluate(candidate, nim_dir, key, replicate_count=3,
-                       audit_factor_assessments=audit_factors)
+                       audit_factor_assessments=audit_factors, page_flow_context=page_flow_context)
+        nim = apply_visual_calibration(nim, candidate, review_dir)
         nim["candidate_id"] = candidate_id
         nim["chatgpt_score"] = review.get("visual_opportunity_score")
         nim["chatgpt_verdict"] = review.get("site_outcome")
-        alignment = align_nim_score(
-            nim["score"], nim["chatgpt_score"], nim["chatgpt_verdict"]
-        )
+        alignment = {
+            "applied": False,
+            "raw_nim_score": nim["calibration"]["score_before_floors"],
+            "final_score": nim["score"], "final_verdict": nim["verdict"],
+            "reason": "Testing branch uses independent NIM output and visual-only calibration floors; ChatGPT alignment would contaminate comparison with human labels.",
+        }
         nim["score_alignment"] = alignment
         (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         replicate_dir = review_dir / "nim-replicates"
@@ -218,11 +297,11 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         }
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "NIM replicate scores and factor points use arithmetic means rounded half up. The final NIM score is clamped to within 10 points of the ChatGPT aggregate; if ChatGPT rated the site Medium, the final score cannot be below 50.",
+            "method": "NIM replicate scores and factor points use arithmetic means rounded half up. The testing branch excludes technical audit factors and ChatGPT score alignment; consensus visual cues can apply the documented 50-point low-Medium or 75-point High floor.",
             "factor_points": {key: {"points": value} for key, value in factor_means.items()},
             "factor_points_mean": factor_means,
             "factor_points_applied": factor_means,
-            "raw_nim_score": nim["score"],
+            "raw_nim_score": alignment["raw_nim_score"],
             "chatgpt_score": nim.get("chatgpt_score"),
             "final_score_applied": alignment["final_score"],
             "nim_chatgpt_alignment": alignment,

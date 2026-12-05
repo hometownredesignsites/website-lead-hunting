@@ -153,6 +153,10 @@ The visual-review workflow exposes the `SkipNimOnHigh` Boolean input (default `t
 
 NIM uses NVIDIA Nemotron 3.5 Super VL 120B A12B. It receives the same four validated desktop/mobile top and mid screenshots as ChatGPT, plus desktop and mobile bottom-of-page crops from the full-page source captures: three API requests per assessed candidate, with six images in each request. Configure the Actions secret `NVIDIA_NIM_API_KEY` in the repository that runs this workflow; it is not needed when every candidate is skipped as ChatGPT High. A NIM request or scorecard failure is recorded as retry-needed and does not fall back to the ChatGPT verdict. NVIDIA's hosted endpoint can impose availability or request limits; inspect retry-needed results and score disagreements during calibration.
 
+## NIM visual calibration testing branch
+
+The `testing/nim-visual-calibration` branch is an isolated calibration path. Its NIM prompt requests repeated visual observations for late-arriving project imagery, true mobile edge clipping, substantial image obstruction, and an empty gallery gap. It applies low-Medium floors for repeated late galleries, clipping, or large blank gallery gaps, and a High floor for repeated substantial image obstruction. It excludes script-audit interaction and broken-image findings from the NIM score and does not clamp NIM to ChatGPT's score, so outcomes can be compared independently with human visual-design labels. `SkipNimOnHigh` defaults to `false` on this branch so High labels are included in comparisons. Store detailed calibration results and screenshot evidence in the private operations repository; do not add candidate labels, site names, or screenshots to this public repository.
+
 The current review and checkpoint path was verified by [GitHub Actions visual review run #7](https://github.com/hometownredesignsites/website-lead-hunting/actions/runs/41565515143): one candidate received a validated scorecard, the merge job committed it, and the job summary reported candidate outcome counts. Screenshots remain only in the short-lived Actions artifact.
 
 ## Recent live validation
