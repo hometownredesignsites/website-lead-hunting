@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,7 @@ def guest_block_reason(page, error: Exception | None = None) -> str | None:
 
 
 def composer_unavailable_reason() -> str:
-    return "Logged-out ChatGPT composer was not detected; eligible for one delayed fresh-job retry."
+    return "Logged-out ChatGPT composer was not detected."
 
 
 def is_transient_failure(error: Exception) -> bool:
@@ -60,8 +61,70 @@ def is_transient_failure(error: Exception) -> bool:
         "execution context was destroyed", "target page, context or browser has been closed",
         "net::", "temporarily unavailable", "connection reset", "connection closed",
         "could not find a visible chat attachment control",
+        "assistant response remained empty", "could not find composer",
     )
     return any(marker in message for marker in transient_markers)
+
+
+def failure_class_for(status: str, failure: str | None = None,
+                      validation_status: str | None = None) -> str | None:
+    if status == "passed":
+        return None
+    if status == "blocked_sign_in":
+        return "authentication_required"
+    if status == "composer_unavailable":
+        return "composer_unavailable"
+    if status == "skipped_blocked":
+        return "skipped_after_guest_page_block"
+    if failure and "no parseable json object or labeled assessment scorecard" in failure.casefold():
+        return "response_parse_error"
+    if validation_status and validation_status != "valid":
+        return "scorecard_validation_error"
+    if failure and is_transient_failure(RuntimeError(failure)):
+        return "transient_ui_or_upload"
+    if failure:
+        return "assessment_or_validation_error"
+    return "unknown_failure"
+
+
+def open_fresh_chat(page) -> tuple[str | None, str | None]:
+    if not click_new_chat_button_if_visible(page):
+        page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(1500)
+    blocked_reason = guest_block_reason(page)
+    if blocked_reason:
+        return "blocked_sign_in", blocked_reason
+    if not find_chat_composer(page, timeout_ms=15000):
+        return "composer_unavailable", composer_unavailable_reason()
+    return None, None
+
+
+def preserve_attempt_outputs(attempt_dir: Path, attempt: int) -> None:
+    archived = attempt_dir / f"attempt-{attempt}"
+    archived.mkdir(exist_ok=True)
+    for name in ("response.md", "metadata.json", "review-result.json", "validation.log",
+                 "chatgpt-error.png"):
+        source = attempt_dir / name
+        if source.is_file():
+            shutil.copy2(source, archived / name)
+
+
+def summarize_attempts(replicates: list[dict]) -> dict:
+    status_counts: dict[str, int] = {}
+    failure_classes: dict[str, int] = {}
+    retryable_replicates = 0
+    for replicate in replicates:
+        if replicate.get("retryable") is True:
+            retryable_replicates += 1
+        history = replicate.get("attempt_history") or [replicate]
+        for event in history:
+            status = str(event.get("status") or "unknown")
+            status_counts[status] = status_counts.get(status, 0) + 1
+            failure_class = event.get("failure_class")
+            if failure_class:
+                failure_classes[failure_class] = failure_classes.get(failure_class, 0) + 1
+    return {"status_counts": status_counts, "failure_classes": failure_classes,
+            "retryable_replicates": retryable_replicates}
 
 
 def selected_files(site_dir: Path, image_count: int) -> tuple[list[Path], list[dict]]:
@@ -148,7 +211,8 @@ def main() -> int:
                     attempt_dir = output_dir / f"replicate-{replicate}"
                     attempt_dir.mkdir()
                     result = {"replicate": replicate, "status": "failed", "score": None,
-                              "verdict": "uncertain", "failure": None, "attempt_count": 0}
+                              "verdict": "uncertain", "failure": None, "attempt_count": 0,
+                              "failure_class": None, "retryable": False, "attempt_history": []}
                     started = time.time()
                     if sign_in_reason or composer_reason:
                         if replicate_position == 0:
@@ -168,16 +232,18 @@ def main() -> int:
                             "failure": sign_in_reason or composer_reason if replicate_position == 0 else
                                       "Skipped because the guest page was unavailable in this job.",
                         })
+                        result["failure_class"] = failure_class_for(result["status"], result["failure"])
+                        # A missing composer is treated as a persistent guest-page
+                        # state for this job. Do not spend another job on the same
+                        # unavailable surface; the diagnostic screenshot is retained.
+                        result["retryable"] = False
                     else:
                         if replicate_position > 0:
-                            if not click_new_chat_button_if_visible(page):
-                                page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
-                            page.wait_for_timeout(1500)
-                            if not find_chat_composer(page, timeout_ms=15000):
-                                sign_in_reason = guest_block_reason(page)
-                                composer_reason = None if sign_in_reason else composer_unavailable_reason()
-                                result.update({"status": "blocked_sign_in" if sign_in_reason else "composer_unavailable",
-                                               "failure": sign_in_reason or composer_reason})
+                            blocked_status, blocked_reason = open_fresh_chat(page)
+                            if blocked_status:
+                                result.update({"status": blocked_status, "failure": blocked_reason,
+                                               "failure_class": failure_class_for(blocked_status, blocked_reason),
+                                               "retryable": False})
 
                         for attempt in range(1, 3):
                             if result["status"] in {"blocked_sign_in", "composer_unavailable"}:
@@ -217,32 +283,72 @@ def main() -> int:
                                     result.update({"status": "passed", "score": review.get("visual_opportunity_score"),
                                                    "verdict": review.get("visual_verdict"),
                                                    "scorecard_validation_status": "valid",
-                                                   "confirmed_upload_count": len(parsed.get("confirmed_uploaded_images", []))})
+                                                   "confirmed_upload_count": len(parsed.get("confirmed_uploaded_images", [])),
+                                                   "failure": None, "failure_class": None, "retryable": False})
+                                    result["attempt_history"].append({"attempt": attempt, "status": "passed",
+                                                                       "failure_class": None, "failure": None})
+                                    preserve_attempt_outputs(attempt_dir, attempt)
                                     break
                                 failure = "; ".join(parsed.get("errors", []))[:1000]
                                 result.update({"failure": failure,
-                                               "scorecard_validation_status": parsed.get("scorecard_validation_status")})
+                                               "scorecard_validation_status": parsed.get("scorecard_validation_status"),
+                                               "failure_class": failure_class_for("failed", failure,
+                                                   parsed.get("scorecard_validation_status")),
+                                               "retryable": True})
+                                result["attempt_history"].append({"attempt": attempt,
+                                                                   "status": "invalid_scorecard",
+                                                                   "failure_class": result["failure_class"],
+                                                                   "failure": failure})
+                                preserve_attempt_outputs(attempt_dir, attempt)
+                                if attempt == 1:
+                                    page.wait_for_timeout(3000)
+                                    blocked_status, blocked_reason = open_fresh_chat(page)
+                                    if blocked_status:
+                                        result.update({"status": blocked_status, "failure": blocked_reason,
+                                                       "failure_class": failure_class_for(blocked_status,
+                                                                                          blocked_reason),
+                                                       "retryable": False})
+                                        break
+                                    continue
+                                result["status"] = "failed"
                                 break
                             except Exception as exc:
                                 result["failure"] = f"{type(exc).__name__}: {exc}"[:1000]
                                 blocked_reason = guest_block_reason(page, exc)
                                 if blocked_reason:
-                                    result.update({"status": "blocked_sign_in", "failure": blocked_reason})
+                                    result.update({"status": "blocked_sign_in", "failure": blocked_reason,
+                                                   "failure_class": "authentication_required", "retryable": False})
+                                    result["attempt_history"].append({"attempt": attempt,
+                                                                       "status": "blocked_sign_in",
+                                                                       "failure_class": "authentication_required",
+                                                                       "failure": blocked_reason})
+                                    preserve_attempt_outputs(attempt_dir, attempt)
                                     break
                                 if attempt == 1 and is_transient_failure(exc):
                                     result.setdefault("retry_failures", []).append(result["failure"])
+                                    result["attempt_history"].append({"attempt": attempt,
+                                                                       "status": "transient_error",
+                                                                       "failure_class": "transient_ui_or_upload",
+                                                                       "failure": result["failure"]})
+                                    result.update({"failure_class": "transient_ui_or_upload", "retryable": True})
+                                    preserve_attempt_outputs(attempt_dir, attempt)
                                     page.wait_for_timeout(4000)
-                                    if not click_new_chat_button_if_visible(page):
-                                        page.goto("https://chatgpt.com/", wait_until="domcontentloaded", timeout=60000)
-                                        page.wait_for_timeout(4000)
-                                    if not find_chat_composer(page, timeout_ms=15000):
-                                        blocked_reason = guest_block_reason(page)
+                                    blocked_status, blocked_reason = open_fresh_chat(page)
+                                    if blocked_status:
                                         result.update({
-                                            "status": "blocked_sign_in" if blocked_reason else "composer_unavailable",
-                                            "failure": blocked_reason or composer_unavailable_reason(),
+                                            "status": blocked_status,
+                                            "failure": blocked_reason,
+                                            "failure_class": failure_class_for(blocked_status, blocked_reason),
+                                            "retryable": False,
                                         })
                                         break
                                     continue
+                                result["failure_class"] = failure_class_for("failed", result["failure"])
+                                result["retryable"] = is_transient_failure(exc)
+                                result["attempt_history"].append({"attempt": attempt, "status": "failed",
+                                                                   "failure_class": result["failure_class"],
+                                                                   "failure": result["failure"]})
+                                preserve_attempt_outputs(attempt_dir, attempt)
                                 break
                         if result["status"] in {"blocked_sign_in", "composer_unavailable"}:
                             if result["status"] == "blocked_sign_in":
@@ -252,6 +358,9 @@ def main() -> int:
                     result["elapsed_seconds"] = round(time.time() - started, 1)
                     if result.get("status") in {"blocked_sign_in", "composer_unavailable", "skipped_blocked"}:
                         result["attempt_count"] = 0
+                    if result["status"] != "passed" and not result.get("failure_class"):
+                        result["failure_class"] = failure_class_for(result["status"], result.get("failure"),
+                                                                     result.get("scorecard_validation_status"))
                     if result["status"] != "passed":
                         (attempt_dir / "failure.json").write_text(
                             json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -278,6 +387,7 @@ def main() -> int:
         "replicate_slots_attempted": replicate_indices,
         "replicates_valid": len(valid_reviews),
         "replicates": replicates,
+        "attempt_summary": summarize_attempts(replicates),
         "aggregate": aggregate,
         "status": "complete" if len(valid_reviews) == 3 else
                   "partial" if len(valid_reviews) == len(replicate_indices) else "incomplete",
@@ -287,7 +397,8 @@ def main() -> int:
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"site_id": args.site_id, "condition": args.condition,
                       "valid_replicates": len(valid_reviews), "aggregate": aggregate,
-                      "status": summary["status"]}, indent=2))
+                      "status": summary["status"],
+                      "attempt_summary": summary["attempt_summary"]}, indent=2))
     return 0 if len(valid_reviews) == len(replicate_indices) else 1
 
 

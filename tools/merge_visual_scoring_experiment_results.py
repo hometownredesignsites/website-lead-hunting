@@ -56,6 +56,21 @@ def main() -> int:
             if scorecard and slot not in by_slot:
                 by_slot[slot] = {"source": source_name, **scorecard}
 
+    status_counts: dict[str, int] = {}
+    failure_classes: dict[str, int] = {}
+    retryable_slots = set()
+    for slot, slot_attempts in attempts.items():
+        for entry in slot_attempts:
+            if entry.get("retryable") is True:
+                retryable_slots.add(slot)
+            history = entry.get("attempt_history") or [entry]
+            for event in history:
+                status = f"{entry.get('source', 'unknown')}|{event.get('status', 'unknown')}"
+                status_counts[status] = status_counts.get(status, 0) + 1
+                failure_class = event.get("failure_class")
+                if failure_class:
+                    failure_classes[failure_class] = failure_classes.get(failure_class, 0) + 1
+
     reviews = [by_slot[index]["review"] for index in sorted(by_slot)]
     aggregate = choose_aggregate_score(reviews) if len(by_slot) == 3 else None
     result = {
@@ -69,6 +84,9 @@ def main() -> int:
             "status": "failed",
             "attempts": attempts.get(str(index), []),
         } for index in (1, 2, 3)],
+        "attempt_summary": {"status_counts": status_counts,
+                            "failure_classes": failure_classes,
+                            "retryable_replicates": len(retryable_slots)},
         "aggregate": aggregate,
         "status": "complete" if len(by_slot) == 3 else "incomplete",
         "retry_attempted": bool(read_result(args.retry_dir)),
@@ -78,7 +96,8 @@ def main() -> int:
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"site_id": args.site_id, "condition": args.condition,
                       "valid_replicates": len(by_slot), "aggregate": aggregate,
-                      "status": result["status"]}, indent=2))
+                      "status": result["status"],
+                      "attempt_summary": result["attempt_summary"]}, indent=2))
     return 0 if len(by_slot) == 3 else 1
 
 

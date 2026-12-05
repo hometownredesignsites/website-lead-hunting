@@ -224,7 +224,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--pilot-site", default="all",
-                        choices=["all"] + [f"site-{index:02d}" for index in range(1, 10)])
+                        choices=["all", "balanced"] + [f"site-{index:02d}" for index in range(1, 10)],
+                        help="Capture all sites, the balanced High/Medium/Pass pilot cohort, or one site")
     parser.add_argument("--pilot-condition", default="all",
                         choices=["all", "baseline_4", "baseline_6", "rubric_4",
                                  "rubric_6", "fewshot_4", "fewshot_6"])
@@ -242,8 +243,11 @@ def main() -> int:
     if len(set(site_ids)) != 9 or any(not str(site_id).startswith("site-") for site_id in site_ids):
         parser.error("site IDs must be unique and anonymized (site-XX)")
 
+    balanced_site_ids = {"site-01", "site-03", "site-04"}
     sites_to_capture = sites
-    if args.pilot_site != "all":
+    if args.pilot_site == "balanced":
+        sites_to_capture = [site for site in sites if site.get("site_id") in balanced_site_ids]
+    elif args.pilot_site != "all":
         sites_to_capture = [site for site in sites if site.get("site_id") == args.pilot_site]
         if not sites_to_capture:
             parser.error(f"pilot site {args.pilot_site} is not present in the manifest")
@@ -263,7 +267,7 @@ def main() -> int:
             matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_4"})
             if item["six_view_eligible"]:
                 matrix_rows.append({"site_id": item["site_id"], "condition": f"{prompt}_6"})
-    if args.pilot_site != "all":
+    if args.pilot_site not in {"all", "balanced"}:
         matrix_rows = [row for row in matrix_rows if row["site_id"] == args.pilot_site]
     if args.pilot_condition != "all":
         matrix_rows = [row for row in matrix_rows if row["condition"] == args.pilot_condition]

@@ -8,16 +8,16 @@ on:
   workflow_dispatch:
     inputs:
       pilot_site:
-        description: "Capture and review only this site (or all nine sites)"
+        description: "Capture a balanced three-site pilot, one site, or the full nine-site cohort"
         required: true
         type: choice
-        default: all
-        options: [all, site-01, site-02, site-03, site-04, site-05, site-06, site-07, site-08, site-09]
+        default: balanced
+        options: [all, balanced, site-01, site-02, site-03, site-04, site-05, site-06, site-07, site-08, site-09]
       pilot_condition:
-        description: "Run only this prompt and screenshot condition"
+        description: "Run baseline_4 for the reliability pilot or select a prompt/screenshot condition"
         required: true
         type: choice
-        default: all
+        default: baseline_4
         options: [all, baseline_4, baseline_6, rubric_4, rubric_6, fewshot_4, fewshot_6]
 
 permissions:
@@ -50,7 +50,7 @@ jobs:
             --manifest config/visual_scoring_experiment_sites.json \
             --run-id "${{ github.run_id }}" \
             --output-dir artifacts/visual-scoring-experiment/captures \
-            --pilot-site "${{ inputs.pilot_site || (contains(github.event.head_commit.message, '[full-experiment]') && 'all' || 'site-01') }}" \
+            --pilot-site "${{ inputs.pilot_site || (contains(github.event.head_commit.message, '[full-experiment]') && 'all' || 'balanced') }}" \
             --pilot-condition "${{ inputs.pilot_condition || (contains(github.event.head_commit.message, '[full-experiment]') && 'all' || 'baseline_4') }}" \
             --github-output "$GITHUB_OUTPUT"
 
@@ -89,7 +89,6 @@ jobs:
 
       - name: Run three isolated replicates for this condition
         id: score
-        continue-on-error: true
         run: |
           mkdir -p artifacts/visual-scoring-experiment/results
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
@@ -111,7 +110,7 @@ jobs:
 
   prepare_guest_retries:
     needs: [capture, review_initial]
-    if: ${{ !cancelled() && needs.capture.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     outputs:
       has_retries: ${{ steps.plan.outputs.has_retries }}
@@ -124,44 +123,15 @@ jobs:
           path: artifacts/visual-scoring-experiment/initial
           merge-multiple: false
 
-      - name: Queue one retry for guest-page or sign-in blocks
+      - name: Plan bounded retries for recoverable missing replicates
         id: plan
         run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
+          python tools/prepare_visual_scoring_experiment_retries.py \
+            --results-dir artifacts/visual-scoring-experiment/initial \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-output "$GITHUB_STEP_SUMMARY"
 
-          root = Path("artifacts/visual-scoring-experiment/initial")
-          include = []
-          for path in root.rglob("condition-result.json"):
-              row = json.loads(path.read_text(encoding="utf-8"))
-              replicates = row.get("replicates", [])
-              passed = {
-                  item.get("replicate") for item in replicates
-                  if item.get("status") == "passed"
-                  and item.get("scorecard_validation_status") == "valid"
-                  and isinstance(item.get("score"), int)
-              }
-              guest_blocked = any(
-                  item.get("status") in {"composer_unavailable", "blocked_sign_in"}
-                  for item in replicates
-              )
-              missing = [slot for slot in (1, 2, 3) if slot not in passed]
-              if guest_blocked and missing:
-                  include.append({
-                      "site_id": row["site_id"],
-                      "condition": row["condition"],
-                      "replicate_indices": ",".join(map(str, missing)),
-                  })
-          matrix = {"include": include or [{"site_id": "none", "condition": "baseline_4", "replicate_indices": "1"}]}
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write("has_retries=" + ("true" if include else "false") + "\n")
-              output.write("matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
-          print(json.dumps({"queued_composer_retries": include}, indent=2))
-          PY
-
-  retry_guest_composer:
+  retry_missing_replicates:
     needs: [capture, prepare_guest_retries]
     if: needs.prepare_guest_retries.outputs.has_retries == 'true'
     runs-on: ubuntu-24.04
@@ -186,12 +156,11 @@ jobs:
           name: scoring-experiment-captures-${{ github.run_id }}
           path: artifacts/visual-scoring-experiment/captures
 
-      - name: Wait before opening a fresh guest session
-        run: sleep 180
+      - name: Brief backoff before opening a fresh guest session
+        run: sleep 60
 
-      - name: Retry only missing replicate slots in a fresh job
+      - name: Retry only eligible missing replicate slots in a fresh job
         id: retry
-        continue-on-error: true
         run: |
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
             python tools/run_visual_scoring_experiment.py \
@@ -211,8 +180,8 @@ jobs:
           retention-days: 7
 
   validate:
-    needs: [capture, review_initial, prepare_guest_retries, retry_guest_composer]
-    if: ${{ !cancelled() && needs.capture.result == 'success' }}
+    needs: [capture, review_initial, prepare_guest_retries, retry_missing_replicates]
+    if: ${{ always() && !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -263,7 +232,7 @@ jobs:
 
   summarize:
     needs: [capture, validate]
-    if: ${{ !cancelled() && needs.capture.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.capture.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out experiment branch
@@ -288,15 +257,35 @@ jobs:
           files = list(root.rglob("condition-result.json")) if root.exists() else []
           rows = [json.loads(p.read_text(encoding="utf-8")) for p in files]
           completed = sum(row.get("status") == "complete" for row in rows)
+          status_counts = {}
+          failure_classes = {}
+          for row in rows:
+              attempt_summary = row.get("attempt_summary") or {}
+              for status, count in (attempt_summary.get("status_counts") or {}).items():
+                  status_counts[status] = status_counts.get(status, 0) + count
+              for failure_class, count in (attempt_summary.get("failure_classes") or {}).items():
+                  failure_classes[failure_class] = failure_classes.get(failure_class, 0) + count
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("## Visual scoring experiment\n\n")
-              out.write("The run compares three prompt conditions across four-view and six-view evidence packets for the nine-site cohort. Six page views are represented by four labeled image attachments, with desktop and mobile mid/lower crops combined. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
+              out.write("The run compares the configured prompt and screenshot conditions. Six page views are represented by four labeled image attachments, with desktop and mobile mid/lower crops combined. Human labels are not sent to ChatGPT or stored in this public artifact.\n\n")
               out.write(f"- Complete site-condition groups: **{completed}/{len(rows)}**\n")
               out.write(f"- Incomplete groups: **{len(rows) - completed}**\n")
               out.write(f"- Review matrix result: **{os.environ.get('REVIEW_RESULT', 'unknown')}**\n")
-              out.write("\nDownload the result artifact for replicate scorecards. Join site IDs to the private label map locally before calculating accuracy.\n")
+              if status_counts:
+                  out.write("\n### Replicate outcomes\n\n")
+                  out.write("| Outcome | Count |\n|---|---:|\n")
+                  for status, count in sorted(status_counts.items()):
+                      out.write(f"| `{status}` | {count} |\n")
+              if failure_classes:
+                  out.write("\n### Failure classes\n\n")
+                  out.write("| Failure class | Count |\n|---|---:|\n")
+                  for failure_class, count in sorted(failure_classes.items()):
+                      out.write(f"| `{failure_class}` | {count} |\n")
+              out.write("\nDownload the result artifact for per-replicate diagnostics. Join site IDs to the private label map locally before calculating accuracy.\n")
           print(json.dumps({"condition_groups": len(rows), "complete": completed,
-                            "incomplete": len(rows)-completed}, indent=2))
+                            "incomplete": len(rows)-completed,
+                            "replicate_status_counts": status_counts,
+                            "failure_classes": failure_classes}, indent=2))
           PY
 
       - name: Upload combined condition results
