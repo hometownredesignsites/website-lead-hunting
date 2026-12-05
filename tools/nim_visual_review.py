@@ -401,6 +401,15 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         scored = normalize_and_score(factors, audit)
         if scored.get("errors") or scored.get("score") is None:
             raise ValueError("NIM scorecard is incomplete or uncertain; no fallback to ChatGPT is applied.")
+        freshness = (scored.get("factors") or {}).get("design_freshness") or {}
+        if freshness.get("state") == "assessed" and freshness.get("severity") in {"moderate", "severe"}:
+            points = dict(scored.get("factor_points") or {})
+            points["design_freshness"] = max(points.get("design_freshness", 0), 50)
+            scored["factor_points"] = points
+            scored["dated_design_floor_points"] = 50
+            scored["score"] = min(100, sum(points.values()))
+            scored["verdict"] = ("pass" if scored["score"] < 50
+                                 else "medium" if scored["score"] < 75 else "high")
         scores.append(scored["score"])
         results.append({"replicate": replicate, "model": response.get("model"),
                         "usage": response.get("usage"), "answers": answers,

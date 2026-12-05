@@ -27,7 +27,6 @@ def content_aware_mid_position(flow: dict, max_scroll: int, crop_height: int) ->
     terms = ("project", "portfolio", "gallery", "our work", "recent work", "before", "after",
              "remodel", "renovation", "service")
     candidate = next((item for item in usable
-                      if item["document_y"] >= crop_height * 0.8
                       if any(term in " ".join(str(item.get(key) or "") for key in ("alt", "src")).casefold()
                              for term in terms)), None)
     if candidate is None:

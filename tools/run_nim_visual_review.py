@@ -138,6 +138,29 @@ def apply_visual_calibration(nim: dict, record: dict, review_dir: Path) -> dict:
     return nim
 
 
+def summarize_page_flow(images: list[dict]) -> dict:
+    """Match the local v6 page-flow context passed to the cue prompt."""
+    mid_views = {item.get("viewport"): item for item in images if item.get("view") == "mid"}
+    summary = {}
+    for viewport in ("desktop", "mobile"):
+        item = mid_views.get(viewport) or {}
+        dimensions = item.get("source_dimensions") or {}
+        if isinstance(dimensions, dict):
+            page_height = dimensions.get("height", 0)
+        else:
+            page_height = dimensions[1] if len(dimensions) > 1 else 0
+        top = item.get("source_top_px", 0)
+        if (str(item.get("crop") or "").startswith("fresh browser viewport")
+                and item.get("scrollable_height_px") is not None and page_height):
+            page_height = int(item["scrollable_height_px"]) + int(page_height)
+        summary[viewport] = {
+            "mid_capture_starts_at_px": top,
+            "full_page_height_px": page_height,
+            "percent_down_page": round(100 * top / page_height) if page_height else None,
+        }
+    return summary
+
+
 def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) -> dict:
     result_path = review_dir / "website-review" / "review-result.json"
     envelope_path = review_dir / "review-envelope.json"
@@ -179,11 +202,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         }
         manifest_path = review_dir / "website-review" / "input-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-        page_flow_context = json.dumps([
-            {"viewport": item.get("viewport"), "source_top_px": item.get("source_top_px"),
-             "source_dimensions": item.get("source_dimensions")}
-            for item in manifest.get("images", []) if item.get("view") == "mid"
-        ], ensure_ascii=False)
+        page_flow_context = str(summarize_page_flow(manifest.get("images", [])))
         nim = evaluate(candidate, nim_dir, key, replicate_count=3,
                        audit_factor_assessments=audit_factors, page_flow_context=page_flow_context)
         nim = apply_visual_calibration(nim, candidate, review_dir)
