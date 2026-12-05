@@ -59,6 +59,7 @@ concurrency:
 
 jobs:
   plan:
+    if: ${{ !startsWith(inputs.review_run_key, 'nim-calibration-v9-') }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -187,6 +188,63 @@ jobs:
               if ids:
                   summary.write("\nEach batch is merged and committed before a later batch is started. Leave candidate IDs blank on the next manual dispatch to resume from the committed ledger.\n")
           PY
+
+  nim_v9_calibration:
+    if: startsWith(inputs.review_run_key, 'nim-calibration-v9-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out public calibration code
+        uses: actions/checkout@v5
+
+      - name: Check out private calibration evidence and inputs
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: testing/nim-visual-calibration
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          path: private-calibration
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install image dependency
+        run: python -m pip install --disable-pip-version-check Pillow==11.1.0
+
+      - name: Run blinded NIM v9 calibration cohort
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHORT: ${{ inputs.review_candidate_ids }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$COHORT" == "lead_finder" ]]; then view_mode=six; elif [[ "$COHORT" == "local_v6" ]]; then view_mode=four; else echo "Use review_candidate_ids=local_v6 or lead_finder" >&2; exit 2; fi
+          input_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/inputs/$COHORT"
+          output_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/results/$COHORT/$RUN_ID"
+          python tools/run_nim_calibration_experiment.py \
+            --input-dir "$input_dir" \
+            --output-dir "$output_dir" \
+            --replicates 3 \
+            --view-mode "$view_mode"
+
+      - name: Commit NIM evidence to the private repository
+        if: always()
+        env:
+          COHORT: ${{ inputs.review_candidate_ids }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          output_dir="scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/results/$COHORT/$RUN_ID"
+          if [[ ! -d "private-calibration/$output_dir" ]]; then exit 0; fi
+          cd private-calibration
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$output_dir"
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Save private NIM v9 $COHORT calibration results"
+          git push origin testing/nim-visual-calibration
 
   review_site:
     needs: plan
