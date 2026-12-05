@@ -413,6 +413,9 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         scores.append(scored["score"])
         results.append({"replicate": replicate, "model": response.get("model"),
                         "usage": response.get("usage"), "answers": answers,
+                        "cue_answers": response.get("cue_answers"),
+                        "cue_evidence": response.get("cue_evidence"),
+                        "design_freshness_justification": response.get("design_freshness_justification"),
                         "calibration_cues": response.get("calibration_cues"),
                         "scoring": scored})
     mean = statistics.mean(scores)
