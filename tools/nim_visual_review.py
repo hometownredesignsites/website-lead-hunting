@@ -155,6 +155,37 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
             "probabilities": {},
             "evidence": evidence[:2000],
         }
+    try:
+        cues = validate_calibration_cues(parsed)
+        cue_usage = {}
+    except ValueError:
+        # The factor answer is useful even if the model omits secondary fields.
+        # Ask the short, structured calibration questions separately so these
+        # observations are not silently discarded or converted into model error.
+        cues, cue_usage = request_nim_calibration_cues(api_key, state, assets)
+    return {
+        "model": payload.get("model") or body["model"],
+        "usage": combine_usage(payload.get("usage") or {}, cue_usage),
+        "answers": answers,
+        "calibration_cues": cues,
+    }
+
+
+def parse_json_object(response_text: str, predicate) -> dict:
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(response_text):
+        if character != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(response_text, index)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict) and predicate(candidate):
+            return candidate
+    raise ValueError("NVIDIA NIM response did not contain the expected JSON object.")
+
+
+def validate_calibration_cues(parsed: dict) -> dict:
     cues = {}
     for cue in ("project_timing", "mobile_overflow", "image_text_obstruction", "large_blank_section_gap"):
         item = parsed.get(cue)
@@ -170,12 +201,74 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         elif str(item.get("choice") or "").casefold() not in {"yes", "no", "unclear"}:
             raise ValueError(f"NVIDIA NIM returned invalid {cue} choice.")
         cues[cue] = item
-    return {
-        "model": payload.get("model") or body["model"],
-        "usage": payload.get("usage") or {},
-        "answers": answers,
-        "calibration_cues": cues,
-    }
+    return cues
+
+
+def combine_usage(primary: dict, supplemental: dict) -> dict:
+    keys = set(primary) | set(supplemental)
+    combined = {}
+    for key in keys:
+        left, right = primary.get(key), supplemental.get(key)
+        if isinstance(left, (int, float)) and not isinstance(left, bool):
+            combined[key] = left + (right if isinstance(right, (int, float)) and not isinstance(right, bool) else 0)
+        elif left is not None:
+            combined[key] = left
+        elif right is not None:
+            combined[key] = right
+    return combined
+
+
+def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tuple[dict, dict]:
+    prompt = (
+        "Answer these visual observations using only the four labeled desktop/mobile top and mid screenshots. "
+        "Do not browse, infer unseen content, or use any human labels. Mid-view source positions are "
+        f"{state.get('page_flow_context')}.\n"
+        "project_timing.top_examples: none|one|multiple|unclear for distinct supporting project photos in the top views; "
+        "do not count a hero or before/after slider. mid_new_gallery: yes|no|unclear if mid views show new project photos. "
+        "substantial_content_precedes: yes|no|unclear if meaningful text/location/form comes before those photos. Cite evidence.\n"
+        "mobile_overflow: yes only if key content is cut off at a mobile left/right edge; vertical continuation is no. Cite evidence.\n"
+        "image_text_obstruction: yes only when text/UI substantially covers important imagery. Cite screenshot and covered content.\n"
+        "large_blank_section_gap: yes only when a visible project/gallery heading is followed by no project photo and a mostly empty "
+        "region occupying more than half the remaining mid screenshot. Cite heading and view.\n"
+        "Return one JSON object only, with this exact shape and no additional prose: "
+        '{"project_timing":{"top_examples":"none|one|multiple|unclear","mid_new_gallery":"yes|no|unclear",'
+        '"substantial_content_precedes":"yes|no|unclear","evidence":"..."},'
+        '"mobile_overflow":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"image_text_obstruction":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"large_blank_section_gap":{"choice":"yes|no|unclear","evidence":"..."}}'
+    )
+    content = [{"type": "text", "text": prompt}]
+    for name in ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid"):
+        ref = state["screenshots"][name]
+        content.append({"type": "text", "text": f"Screenshot: {name}"})
+        content.append({"type": "image_url", "image_url": {
+            "url": "data:image/jpeg;base64," + assets[ref]["data_base64"]
+        }})
+    body = {"model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0.2, "top_p": 0.95, "max_tokens": 1800,
+            "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
+    request = Request(API_URL, data=json.dumps(body).encode("utf-8"), headers={
+        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+        "Accept": "application/json",
+    }, method="POST")
+    try:
+        with urlopen(request, timeout=180) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"NVIDIA NIM calibration-cue follow-up returned HTTP {exc.code}; response body suppressed.") from None
+    except URLError as exc:
+        raise RuntimeError(f"NVIDIA NIM calibration-cue follow-up failed ({type(exc.reason).__name__}).") from None
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not choices:
+        raise ValueError("NVIDIA NIM calibration-cue follow-up returned no completion.")
+    text = (choices[0].get("message") or {}).get("content") or ""
+    if isinstance(text, list):
+        text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
+    if not isinstance(text, str):
+        raise ValueError("NVIDIA NIM calibration-cue follow-up returned an invalid response body.")
+    parsed = parse_json_object(text, lambda obj: "project_timing" in obj)
+    return validate_calibration_cues(parsed), payload.get("usage") or {}
 
 
 def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: int = 3,
