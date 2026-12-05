@@ -116,6 +116,9 @@ jobs:
       has_retries: ${{ steps.plan.outputs.has_retries }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
+      - name: Check out experiment branch
+        uses: actions/checkout@v5
+
       - name: Download initial condition results
         uses: actions/download-artifact@v7
         with:
