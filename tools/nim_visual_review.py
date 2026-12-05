@@ -113,13 +113,22 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         response_text = "".join(part.get("text", "") for part in response_text if isinstance(part, dict))
     if not isinstance(response_text, str):
         raise ValueError("NVIDIA NIM returned an invalid response body.")
-    left, right = response_text.find("{"), response_text.rfind("}")
-    if left < 0 or right <= left:
-        raise ValueError("NVIDIA NIM response did not contain a JSON factor assessment.")
-    try:
-        parsed = json.loads(response_text[left:right + 1])
-    except json.JSONDecodeError as exc:
-        raise ValueError("NVIDIA NIM returned invalid JSON factor assessments.") from exc
+    decoder = json.JSONDecoder()
+    parsed = None
+    for index, character in enumerate(response_text):
+        if character != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(response_text, index)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(candidate, dict)
+                and (isinstance(candidate.get("factor_assessments"), dict)
+                     or set(VISUAL_FACTORS).issubset(candidate))):
+            parsed = candidate
+            break
+    if parsed is None:
+        raise ValueError("NVIDIA NIM response did not contain a valid JSON factor assessment object.")
     factor_results = parsed.get("factor_assessments", parsed)
     if not isinstance(factor_results, dict):
         raise ValueError("NVIDIA NIM factor assessments were not an object.")
