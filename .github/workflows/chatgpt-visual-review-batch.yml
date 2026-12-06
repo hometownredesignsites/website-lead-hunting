@@ -551,6 +551,7 @@ jobs:
         if: steps.nim.outputs.nim_status == 'completed'
         continue-on-error: true
         env:
+          PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
           REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
           REVIEW_SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
