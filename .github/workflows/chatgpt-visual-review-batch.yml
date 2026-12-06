@@ -22,9 +22,9 @@ on:
         default: true
         type: boolean
       SkipNimOnHigh:
-        description: "Skip NVIDIA NIM when ChatGPT's three-replicate result is High (disable for calibration comparisons)"
+        description: "Skip NVIDIA NIM only when all three ChatGPT replicates are valid and High (disable for calibration comparisons)"
         required: true
-        default: false
+        default: true
         type: boolean
       refresh_screenshots:
         description: "Capture fresh desktop/mobile screenshots for an explicitly selected candidate (useful for a controlled rerun)"

@@ -1,53 +1,20 @@
 #!/usr/bin/env python3
-"""Conditionally run NIM and make its three-score mean authoritative."""
+"""Run blinded v9.17 NIM assessment and fill missing ChatGPT replicate slots."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import shutil
-import statistics
+import subprocess
+import sys
 from pathlib import Path
 
-from nim_visual_review import evaluate
+from aggregate_visual_review_replicates import aggregate as aggregate_replicates
+import nim_visual_cue_calibration_v9 as v9_cues
+import nim_visual_review
+from run_nim_calibration_experiment import apply_v9_floors
 from prepare_chatgpt_visual_review import load_candidate
-from visual_factor_scoring import ASSESSMENT_VERSION
-
-NIM_CHATGPT_SCORE_BAND = 10
-
-
-def align_nim_score(nim_score: int, chatgpt_score: int | None,
-                    chatgpt_verdict: str | None) -> dict:
-    """Keep the NIM result close to ChatGPT and preserve a ChatGPT Medium floor."""
-    if not isinstance(chatgpt_score, int) or isinstance(chatgpt_score, bool):
-        return {
-            "applied": False,
-            "raw_nim_score": nim_score,
-            "final_score": nim_score,
-            "final_verdict": "pass" if nim_score < 50 else "medium" if nim_score < 75 else "high",
-            "reason": "ChatGPT did not provide a valid aggregate score; NIM score is used as returned.",
-        }
-
-    lower = max(0, chatgpt_score - NIM_CHATGPT_SCORE_BAND)
-    upper = min(100, chatgpt_score + NIM_CHATGPT_SCORE_BAND)
-    aligned_score = min(upper, max(lower, nim_score))
-    medium_floor_applied = chatgpt_verdict == "medium" and aligned_score < 50
-    final_score = max(50, aligned_score) if chatgpt_verdict == "medium" else aligned_score
-    final_verdict = "pass" if final_score < 50 else "medium" if final_score < 75 else "high"
-    return {
-        "applied": True,
-        "raw_nim_score": nim_score,
-        "chatgpt_score": chatgpt_score,
-        "chatgpt_verdict": chatgpt_verdict,
-        "allowed_score_range": [lower, upper],
-        "score_band": NIM_CHATGPT_SCORE_BAND,
-        "medium_floor_applied": medium_floor_applied,
-        "final_score": final_score,
-        "final_verdict": final_verdict,
-        "reason": "The final NIM score is kept within 10 points of ChatGPT; a ChatGPT Medium result cannot be lowered below 50.",
-    }
-
-
 def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     review = result.get("review")
     if isinstance(review, dict) and review.get("scorecard_validation_status") == "valid":
@@ -71,71 +38,201 @@ def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     return reviews
 
 
-def apply_visual_calibration(nim: dict, record: dict, review_dir: Path) -> dict:
-    """Apply the v6 visual-only consensus floors to the three NIM replicates."""
-    manifest_path = review_dir / "website-review" / "input-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-    images = manifest.get("images") or []
-    page_flow = {}
-    for item in images:
-        if item.get("view") != "mid":
+def valid_chatgpt_slots(review_dir: Path, result: dict) -> dict[int, dict]:
+    """Return validated ChatGPT scorecards keyed by their original replicate slot."""
+    slots: dict[int, dict] = {}
+    attempts_dir = review_dir / "attempts"
+    for index in range(1, 4):
+        result_path = attempts_dir / str(index) / "review-result.json"
+        status_path = attempts_dir / str(index) / "attempt-status.json"
+        try:
+            attempt = json.loads(result_path.read_text(encoding="utf-8"))
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
             continue
-        viewport = item.get("viewport")
-        dimensions_height = (item.get("source_dimensions") or {}).get("height")
-        scrollable_height = item.get("scrollable_height_px")
-        top = item.get("source_top_px")
-        # Full-page crops report the original page height. Fresh browser
-        # recaptures report only crop height, so add the scroll range then.
-        fresh_capture = str(item.get("crop") or "").startswith("fresh browser viewport")
-        height = (int(scrollable_height) + int(dimensions_height)
-                  if fresh_capture and scrollable_height is not None and dimensions_height
-                  else int(dimensions_height or 0))
-        if viewport and height and top is not None:
-            page_flow[viewport] = {"source_top_px": int(top), "page_height_px": int(height),
-                                   "percent_down_page": round(100 * int(top) / int(height))}
-    late_count = sum(1 for item in page_flow.values() if item["percent_down_page"] >= 40)
-    reps = nim.get("replicates") or []
-    late_gallery_count = sum(
-        1 for rep in reps
-        if (rep.get("calibration_cues") or {}).get("project_timing", {}).get("top_examples") in {"none", "one"}
-        and (rep.get("calibration_cues") or {}).get("project_timing", {}).get("mid_new_gallery") == "yes"
-        and (rep.get("calibration_cues") or {}).get("project_timing", {}).get("substantial_content_precedes") == "yes"
-        and late_count >= 1
+        review = attempt.get("review") if isinstance(attempt, dict) else None
+        if (status.get("status") == "passed" and isinstance(review, dict)
+                and attempt.get("status") == "passed"
+                and review.get("scorecard_validation_status") == "valid"
+                and isinstance(review.get("visual_opportunity_score"), int)
+                and review.get("visual_verdict") in {"pass", "medium", "high"}):
+            slots[index] = {"replicate": index, **review, "provider": "ChatGPT"}
+    # Use a complete saved aggregate to recover slots when older artifacts lack
+    # individual attempt files; per-attempt evidence remains authoritative.
+    review = result.get("review") if isinstance(result.get("review"), dict) else {}
+    if (result.get("status") == "passed" and review.get("scorecard_validation_status") == "valid"
+            and result.get("replicate_count_required") == 3
+            and result.get("replicates_completed") == 3):
+        for index, item in enumerate(review.get("replicate_reviews") or [], 1):
+            if index > 3 or index in slots:
+                continue
+            if isinstance(item, dict) and isinstance(item.get("visual_opportunity_score"), int):
+                slots[index] = {**item, "replicate": index, "provider": "ChatGPT"}
+    return slots
+
+
+def should_skip_nim(result: dict, chatgpt_slots: dict[int, dict], enabled: bool) -> bool:
+    review = result.get("review") if isinstance(result.get("review"), dict) else {}
+    return bool(
+        enabled
+        and result.get("status") == "passed"
+        and result.get("scorecard_validation_status") == "valid"
+        and result.get("replicate_count_required") == 3
+        and result.get("replicates_completed") == 3
+        and review.get("site_outcome", review.get("visual_verdict")) == "high"
+        and len(chatgpt_slots) == 3
+        and all(item.get("visual_verdict", item.get("site_outcome")) == "high"
+                for item in chatgpt_slots.values())
     )
-    overflow_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("mobile_overflow", {}).get("choice") == "yes")
-    obstruction_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("image_text_obstruction", {}).get("choice") == "yes")
-    blank_gap_count = sum(1 for rep in reps if (rep.get("calibration_cues") or {}).get("large_blank_section_gap", {}).get("choice") == "yes")
-    hero_status = (record.get("hero_media") or {}).get("status") or "unknown"
-    low_floors = []
-    high_floors = []
-    if blank_gap_count >= 2:
-        low_floors.append("repeated large blank gap after a visible content heading")
-    if hero_status == "present" and late_gallery_count >= 2:
-        low_floors.append("supporting image gallery first appears after substantial page scroll")
-    if hero_status == "present" and overflow_count >= 2:
-        low_floors.append("repeatedly confirmed mobile viewport overflow")
-    if obstruction_count >= 2:
-        high_floors.append("text or UI substantially obscures important imagery in multiple views")
-    before = int(nim["score"])
-    if low_floors and nim["score"] < 50:
-        nim["score"] = 50
-        nim["verdict"] = "medium"
-    if high_floors and nim["score"] < 75:
-        nim["score"] = 75
-        nim["verdict"] = "high"
-    nim["calibration"] = {
-        "version": "visual-only-v6",
-        "score_before_floors": before,
-        "page_flow": page_flow,
-        "late_mid_viewports": late_count,
-        "late_gallery_replicates": late_gallery_count,
-        "mobile_overflow_yes_replicates": overflow_count,
-        "image_text_obstruction_yes_replicates": obstruction_count,
-        "large_blank_section_gap_yes_replicates": blank_gap_count,
-        "applied_low_medium_floors": low_floors,
-        "applied_high_floors": high_floors,
+
+
+def nim_replicate_review(candidate_id: str, item: dict) -> dict:
+    scoring = item["scoring"]
+    return {
+        "candidate_id": candidate_id,
+        "provider": "NIM",
+        "visual_opportunity_score": scoring["score"],
+        "visual_verdict": scoring["verdict"],
+        "site_outcome": scoring["verdict"],
+        "scorecard_validation_status": "valid",
+        "factor_assessments": scoring.get("factors") or {},
+        "score_calibration": {"factor_points": {
+            key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
+        }},
+        "nim_answers": item.get("answers"),
+        "nim_usage": item.get("usage"),
     }
-    return nim
+
+
+def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
+                            review_dir: Path) -> tuple[Path, dict]:
+    """Capture the seven-view v9.17 NIM set without changing ChatGPT's four views."""
+    fresh_dir = review_dir / "nim-fresh-captures"
+    fresh_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["WEBSITE_CAPTURE_HEADLESS"] = "true"
+    subprocess.run([
+        sys.executable, str(Path(__file__).with_name("recapture_visual_review_screenshots.py")),
+        "--run-dir", str(run_dir), "--candidate-id", candidate_id, "--output-dir", str(fresh_dir),
+    ], check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    probe_root = review_dir / "nim-scroll-probe"
+    probe_candidate_dir = probe_root / candidate_id
+    probe_candidate_dir.mkdir(parents=True, exist_ok=True)
+    probe_candidate = {"business_name": candidate.get("business_name"),
+                       "website": candidate.get("final_url") or candidate.get("canonical_url")}
+    (probe_candidate_dir / "candidate.json").write_text(
+        json.dumps(probe_candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    subprocess.run([
+        sys.executable, str(Path(__file__).with_name("capture_scrolled_header_probe.py")),
+        "--input-dir", str(probe_root),
+    ], check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    fresh_manifest = json.loads((fresh_dir / "recapture-manifest.json").read_text(encoding="utf-8"))
+    screenshots_dir = review_dir / "nim-screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    images = []
+    for capture in fresh_manifest.get("screenshots", []):
+        viewport = capture.get("viewport")
+        if viewport not in {"desktop", "mobile"}:
+            continue
+        if not (capture.get("scroll_validation") or {}).get("verified"):
+            raise RuntimeError(f"NIM {viewport} recapture did not verify a distinct scrolled mid view.")
+        for view, field in (("top", "path"), ("mid", "mid_path"), ("lower", "lower_path")):
+            source = fresh_dir / str(capture.get(field) or "")
+            if not source.is_file():
+                raise FileNotFoundError(f"NIM {viewport}_{view} screenshot was not captured.")
+            target = screenshots_dir / f"{viewport}_{view}.jpg"
+            from PIL import Image
+            with Image.open(source) as image:
+                image.convert("RGB").save(target, format="JPEG", quality=90, optimize=True)
+            if view == "top":
+                source_top = 0
+            elif view == "mid":
+                source_top = int((capture.get("scroll_validation") or {}).get("capture_scroll_px") or 0)
+            else:
+                source_top = int(capture.get("lower_capture_scroll_px") or 0)
+            images.append({
+                "viewport": viewport, "view": view, "path": str(target),
+                "source_top_px": source_top,
+                "scrollable_height_px": int((capture.get("scroll_validation") or {}).get("scrollable_range_px") or 0),
+                "source_dimensions": {"width": capture.get("width"),
+                                      "height": 900 if viewport == "desktop" else 844},
+                "crop": "fresh browser viewport screenshot after verified scrolling",
+            })
+    scroll_image = probe_candidate_dir / "desktop_scroll.jpg"
+    if not scroll_image.is_file():
+        raise FileNotFoundError("NIM desktop_scroll screenshot was not captured.")
+    target = screenshots_dir / "desktop_scroll.jpg"
+    shutil.copyfile(scroll_image, target)
+    probe_manifest = json.loads((probe_candidate_dir / "input-manifest.json").read_text(encoding="utf-8"))
+    for item in probe_manifest.get("images", []):
+        if item.get("view") == "desktop_scroll":
+            images.append({**item, "path": str(target)})
+    manifest = {"method_version": "visual-only-v9.17", "images": images,
+                "recapture_manifest": fresh_manifest,
+                "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture")}
+    (screenshots_dir / "input-manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return screenshots_dir, manifest
+
+
+def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict,
+                               nim: dict) -> tuple[dict, list[dict]]:
+    """Keep ChatGPT successes in their slots and fill only failed slots with NIM."""
+    chatgpt_slots = valid_chatgpt_slots(review_dir, result)
+    nim_items = list(nim.get("replicates") or [])
+    fallback_map = []
+    selected = {}
+    next_nim = iter(nim_items)
+    for slot in range(1, 4):
+        if slot in chatgpt_slots:
+            selected[slot] = chatgpt_slots[slot]
+            continue
+        item = next(next_nim, None)
+        if item is None:
+            continue
+        selected[slot] = {**nim_replicate_review(candidate_id, item), "replicate": slot}
+        fallback_map.append({"slot": slot, "provider": "NIM", "nim_replicate": item.get("replicate")})
+
+    attempt_root = review_dir / "effective-replicates"
+    for slot in range(1, 4):
+        folder = attempt_root / str(slot)
+        folder.mkdir(parents=True, exist_ok=True)
+        review = selected.get(slot)
+        if review is None:
+            (folder / "review-result.json").write_text(json.dumps({
+                "status": "retry-needed", "scorecard_validation_status": "incomplete",
+                "review": None,
+            }, indent=2) + "\n", encoding="utf-8")
+            (folder / "attempt-status.json").write_text(json.dumps({
+                "status": "retry-needed", "retryable": True,
+                "failure_class": "no_valid_chatgpt_or_nim_replicate",
+            }, indent=2) + "\n", encoding="utf-8")
+            continue
+        effective_review = dict(review)
+        effective_review["effective_replicate"] = slot
+        effective_review["provider"] = review.get("provider", "ChatGPT")
+        if "scorecard_validation_status" not in effective_review:
+            effective_review["scorecard_validation_status"] = "valid"
+        attempt_result = {"status": "passed", "site_outcome": effective_review.get("visual_verdict"),
+                          "scorecard_validation_status": "valid", "review": effective_review}
+        (folder / "review-result.json").write_text(json.dumps(attempt_result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (folder / "attempt-status.json").write_text(json.dumps({"status": "passed", "retryable": False}, indent=2) + "\n", encoding="utf-8")
+
+    mixed_path = review_dir / "effective-review-result.json"
+    aggregate_replicates(attempt_root, mixed_path)
+    mixed = json.loads(mixed_path.read_text(encoding="utf-8"))
+    mixed_review = mixed.get("review") or {}
+    mixed_review["replicate_providers"] = [
+        {"replicate": slot, "provider": selected[slot].get("provider", "ChatGPT")}
+        for slot in sorted(selected)
+    ]
+    mixed_review["nim_fallback_slots"] = fallback_map
+    mixed["review"] = mixed_review
+    return mixed, fallback_map
 
 
 def summarize_page_flow(images: list[dict]) -> dict:
@@ -171,14 +268,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         "errors": ["ChatGPT did not produce a complete three-replicate scorecard."],
     }
     review = result.get("review") if isinstance(result.get("review"), dict) else {}
-    complete_chatgpt_high = (
-        result.get("status") == "passed"
-        and result.get("scorecard_validation_status") == "valid"
-        and result.get("replicate_count_required") == 3
-        and result.get("replicates_completed") == 3
-        and review.get("site_outcome", review.get("visual_verdict")) == "high"
-    )
-    if skip_on_high and complete_chatgpt_high:
+    chatgpt_slots = valid_chatgpt_slots(review_dir, result)
+    if should_skip_nim(result, chatgpt_slots, skip_on_high):
         review["nim_assessment"] = {"status": "skipped", "reason": "SkipNimOnHigh is enabled and ChatGPT rated the site High."}
         result["review"] = review
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -188,11 +279,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         if not key:
             raise RuntimeError("NVIDIA_NIM_API_KEY is not configured as a GitHub Actions secret.")
         candidate = load_candidate(run_dir, candidate_id)
-        nim_dir = review_dir / "nim-screenshots"
-        nim_dir.mkdir(parents=True, exist_ok=True)
-        standard_dir = review_dir / "website-review"
-        for name in ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid"):
-            shutil.copyfile(standard_dir / f"{name}.jpg", nim_dir / f"{name}.jpg")
+        nim_dir, nim_manifest = capture_nim_screenshots(run_dir, candidate_id, candidate, review_dir)
         chatgpt_replicates = chatgpt_attempt_reviews(review_dir, result)
         # Calibration labels are visual-design only; exclude automated technical factors.
         audit_factors = {
@@ -200,22 +287,25 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                   "evidence": "Excluded because calibration labels measure visual design only."}
             for key in ("broken_images", "interactions")
         }
-        manifest_path = review_dir / "website-review" / "input-manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-        page_flow_context = str(summarize_page_flow(manifest.get("images", [])))
-        nim = evaluate(candidate, nim_dir, key, replicate_count=3,
-                       audit_factor_assessments=audit_factors, page_flow_context=page_flow_context)
-        nim = apply_visual_calibration(nim, candidate, review_dir)
+        page_flow_context = str(summarize_page_flow(nim_manifest.get("images", [])))
+        # Use the same v9 question inventory, deterministic cue scoring, and
+        # calibrated floors validated by the blinded v9.17 cohort replay.
+        nim_visual_review.CUE_QUESTIONS = v9_cues.CUE_QUESTIONS
+        nim_visual_review.cue_factor_severities = v9_cues.cue_factor_severities
+        nim_visual_review.make_cue_prompt = v9_cues.make_cue_prompt
+        nim_visual_review.SCREEN_NAMES = (
+            "desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid",
+            "mobile_lower", "desktop_scroll",
+        )
+        nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
+                                         audit_factor_assessments=audit_factors,
+                                         page_flow_context=page_flow_context)
+        nim = apply_v9_floors(nim, nim_manifest, str(candidate.get("hero_media", {}).get("status") or "unknown"))
         nim["candidate_id"] = candidate_id
-        nim["chatgpt_score"] = review.get("visual_opportunity_score")
-        nim["chatgpt_verdict"] = review.get("site_outcome")
-        alignment = {
-            "applied": False,
-            "raw_nim_score": nim["calibration"]["score_before_floors"],
-            "final_score": nim["score"], "final_verdict": nim["verdict"],
-            "reason": "Testing branch uses independent NIM output and visual-only calibration floors; ChatGPT alignment would contaminate comparison with human labels.",
-        }
-        nim["score_alignment"] = alignment
+        nim["views_used"] = [
+            "desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid",
+            "mobile_lower", "desktop_scroll",
+        ]
         (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         replicate_dir = review_dir / "nim-replicates"
         for item in nim["replicates"]:
@@ -246,9 +336,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                 json.dumps({"status": "passed", "retryable": False}, indent=2) + "\n", encoding="utf-8"
             )
 
-        # Keep the ChatGPT evidence for comparison while making NIM's mean the
-        # authoritative score and outcome whenever NIM was asked to assess.
-        review["chatgpt_aggregate"] = {
+        chatgpt_aggregate = {
             "status": result.get("status"),
             "visual_opportunity_score": review.get("visual_opportunity_score"),
             "site_outcome": review.get("site_outcome"),
@@ -264,85 +352,33 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                 for item in chatgpt_replicates
             ] if result.get("status") != "passed" else [],
         }
-        review["candidate_id"] = candidate_id
-        review["nim_assessment"] = nim
-        review["nim_score_alignment"] = alignment
-        review["visual_opportunity_score"] = alignment["final_score"]
-        review["visual_verdict"] = alignment["final_verdict"]
-        review["site_outcome"] = alignment["final_verdict"]
-        review["final_scoring_provider"] = "NIM"
-        nim_reviews = []
-        for item in nim["replicates"]:
-            scoring = item["scoring"]
-            nim_reviews.append({
-                "candidate_id": candidate_id,
-                "provider": "NIM",
-                "visual_opportunity_score": scoring["score"],
-                "visual_verdict": scoring["verdict"],
-                "site_outcome": scoring["verdict"],
-                "scorecard_validation_status": "valid",
-                "factor_assessments": scoring.get("factors") or {},
-                "score_calibration": {"factor_points": {
-                    key: {"points": value}
-                    for key, value in (scoring.get("factor_points") or {}).items()
-                }},
-                "nim_answers": item.get("answers"),
-                "nim_usage": item.get("usage"),
-            })
-        review.update({
-            "replicate_scores": nim["replicate_scores"],
-            "replicate_count": 3,
-            "replicate_score_mean": nim["mean_score"],
-            "replicate_score_min": min(nim["replicate_scores"]),
-            "replicate_score_max": max(nim["replicate_scores"]),
-            "replicate_score_range": max(nim["replicate_scores"]) - min(nim["replicate_scores"]),
-            "replicate_aggregation": "arithmetic_mean_rounded_half_up",
-            "disagreement_triggered": False,
-            "disagreement_override_applied": False,
-            "disagreement_review_required": False,
-            "replicate_reviews": nim_reviews,
+        mixed_result, fallback_map = build_effective_replicates(
+            review_dir, candidate_id, result, nim
+        )
+        mixed_review = mixed_result.get("review") or {}
+        mixed_review.update({
+            "candidate_id": candidate_id,
+            "final_scoring_provider": "ChatGPT+NIM" if fallback_map else "ChatGPT",
+            "chatgpt_aggregate": chatgpt_aggregate,
+            "nim_assessment": nim,
         })
-        factor_keys = sorted({
-            factor
-            for item in nim["replicates"]
-            for factor in (item["scoring"].get("factor_points") or {})
+        result.update({
+            "status": mixed_result.get("status", "failed"),
+            "review_execution_status": mixed_result.get("review_execution_status", "incomplete"),
+            "replicate_count_required": 3,
+            "replicates_completed": mixed_result.get("replicates_completed", 0),
+            "replicate_statuses": mixed_result.get("replicate_statuses", []),
+            "site_outcome": mixed_result.get("site_outcome", "uncertain"),
+            "scorecard_validation_status": mixed_result.get("scorecard_validation_status", "incomplete"),
+            "review": mixed_review,
+            "errors": mixed_result.get("errors", []),
         })
-        factor_means = {
-            factor: statistics.mean(
-                (item["scoring"].get("factor_points") or {}).get(factor, 0)
-                for item in nim["replicates"]
-            )
-            for factor in factor_keys
-        }
-        review["score_calibration"] = {
-            "version": ASSESSMENT_VERSION,
-            "method": "NIM replicate scores and factor points use arithmetic means rounded half up. The testing branch excludes technical audit factors and ChatGPT score alignment; consensus visual cues can apply the documented 50-point low-Medium or 75-point High floor.",
-            "factor_points": {key: {"points": value} for key, value in factor_means.items()},
-            "factor_points_mean": factor_means,
-            "factor_points_applied": factor_means,
-            "raw_nim_score": alignment["raw_nim_score"],
-            "chatgpt_score": nim.get("chatgpt_score"),
-            "final_score_applied": alignment["final_score"],
-            "nim_chatgpt_alignment": alignment,
-            "stale_copyright_points_mean": statistics.mean(
-                item["scoring"].get("stale_copyright_points", 0) for item in nim["replicates"]
-            ),
-            "stale_copyright_points_applied": statistics.mean(
-                item["scoring"].get("stale_copyright_points", 0) for item in nim["replicates"]
-            ),
-            "replicate_scores": nim["replicate_scores"],
-            "replicate_score_mean": nim["mean_score"],
-            "disagreement": {"method": "arithmetic_mean_rounded_half_up",
-                             "override_applied": False, "disagreement_review_required": False},
-        }
-        result.update({"status": "passed", "review_execution_status": "completed",
-                       "replicate_count_required": 3, "replicates_completed": 3,
-                       "replicate_statuses": ["passed", "passed", "passed"],
-                       "site_outcome": alignment["final_verdict"],
-                       "scorecard_validation_status": "valid", "review": review, "errors": []})
+        if result["status"] != "passed":
+            result["replicates_completed"] = len(mixed_review.get("replicate_reviews") or [])
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": "passed", "nim_status": "completed",
-                   "score": alignment["final_score"], "verdict": alignment["final_verdict"]}
+        outcome = {"status": result["status"], "nim_status": "completed",
+                   "score": mixed_review.get("visual_opportunity_score"),
+                   "verdict": result["site_outcome"], "nim_fallback_slots": fallback_map}
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
     envelope.update({"status": outcome["status"], "nim_status": outcome["nim_status"],
@@ -372,9 +408,13 @@ def main() -> int:
             result = json.loads(review_path.read_text(encoding="utf-8"))
             review = result.get("review") or {}
             review["nim_assessment"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-            result.update({"status": "failed", "site_outcome": "uncertain",
-                           "scorecard_validation_status": "incomplete", "review": review,
-                           "errors": [f"NIM assessment failed: {type(exc).__name__}: {exc}"]})
+            if result.get("status") != "passed" or result.get("scorecard_validation_status") != "valid":
+                result.update({"status": "failed", "site_outcome": "uncertain",
+                               "scorecard_validation_status": "incomplete", "review": review,
+                               "errors": [f"NIM assessment failed: {type(exc).__name__}: {exc}"]})
+            else:
+                review["nim_assessment"]["note"] = "The complete ChatGPT result is retained; NIM did not complete its required second assessment."
+                result["review"] = review
             review_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         envelope_path = args.review_dir / "review-envelope.json"
         envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
