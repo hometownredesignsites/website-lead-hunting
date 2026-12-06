@@ -107,14 +107,21 @@ def nim_replicate_review(candidate_id: str, item: dict) -> dict:
 def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                             review_dir: Path) -> tuple[Path, dict]:
     """Capture the seven-view v9.17 NIM set without changing ChatGPT's four views."""
+    def run_capture(command: list[str], label: str) -> None:
+        completed = subprocess.run(command, check=False, env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if completed.returncode:
+            detail = (completed.stderr or completed.stdout).strip()[-2000:]
+            raise RuntimeError(f"{label} failed (exit {completed.returncode}): {detail}")
+
     fresh_dir = review_dir / "nim-fresh-captures"
     fresh_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["WEBSITE_CAPTURE_HEADLESS"] = "true"
-    subprocess.run([
+    run_capture([
         sys.executable, str(Path(__file__).with_name("recapture_visual_review_screenshots.py")),
         "--run-dir", str(run_dir), "--candidate-id", candidate_id, "--output-dir", str(fresh_dir),
-    ], check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ], "NIM desktop/mobile recapture")
 
     probe_root = review_dir / "nim-scroll-probe"
     probe_candidate_dir = probe_root / candidate_id
@@ -124,10 +131,10 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
     (probe_candidate_dir / "candidate.json").write_text(
         json.dumps(probe_candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    subprocess.run([
+    run_capture([
         sys.executable, str(Path(__file__).with_name("capture_scrolled_header_probe.py")),
         "--input-dir", str(probe_root),
-    ], check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ], "NIM scrolled-desktop recapture")
 
     fresh_manifest = json.loads((fresh_dir / "recapture-manifest.json").read_text(encoding="utf-8"))
     screenshots_dir = review_dir / "nim-screenshots"
