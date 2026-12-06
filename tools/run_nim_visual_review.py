@@ -235,6 +235,44 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
     return mixed, fallback_map
 
 
+def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[dict]) -> dict:
+    """Preserve v9.17 consensus floors when NIM fills one or more ChatGPT slots."""
+    if not fallback_map or mixed.get("status") != "passed":
+        return mixed
+    review = mixed.get("review") or {}
+    score = review.get("visual_opportunity_score")
+    calibration = nim.get("calibration") or {}
+    raw_nim_score = calibration.get("score_before_floors")
+    high_reasons = calibration.get("applied_high_floors") or []
+    low_reasons = calibration.get("applied_low_medium_floors") or []
+    floor = None
+    reasons = []
+    if high_reasons and isinstance(raw_nim_score, int) and raw_nim_score < 75:
+        floor, reasons = 75, high_reasons
+    elif low_reasons and isinstance(raw_nim_score, int) and raw_nim_score < 50:
+        floor, reasons = 50, low_reasons
+    applied = bool(floor is not None and isinstance(score, int) and score < floor)
+    if applied:
+        score = floor
+        verdict = "high" if floor == 75 else "medium"
+        review.update({"visual_opportunity_score": score, "visual_verdict": verdict, "site_outcome": verdict})
+        score_calibration = review.get("score_calibration") or {}
+        score_calibration["nim_fallback_calibration_floor"] = {
+            "applied": True, "score": floor, "reasons": reasons,
+            "source": "three-replicate v9.17 NIM consensus",
+        }
+        score_calibration["final_score_applied"] = score
+        review["score_calibration"] = score_calibration
+    review["nim_fallback_calibration_floor"] = {
+        "applied": applied, "score": floor if applied else None,
+        "reasons": reasons,
+        "source": "three-replicate v9.17 NIM consensus",
+    }
+    mixed["review"] = review
+    mixed["site_outcome"] = review.get("site_outcome", mixed.get("site_outcome"))
+    return mixed
+
+
 def summarize_page_flow(images: list[dict]) -> dict:
     """Match the local v6 page-flow context passed to the cue prompt."""
     mid_views = {item.get("viewport"): item for item in images if item.get("view") == "mid"}
@@ -355,6 +393,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         mixed_result, fallback_map = build_effective_replicates(
             review_dir, candidate_id, result, nim
         )
+        mixed_result = apply_nim_fallback_calibration(mixed_result, nim, fallback_map)
         mixed_review = mixed_result.get("review") or {}
         mixed_review.update({
             "candidate_id": candidate_id,
