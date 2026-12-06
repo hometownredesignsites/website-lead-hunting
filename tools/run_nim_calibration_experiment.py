@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.14"
+RESULT_PROTOCOL = "visual-only-v9.16"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -127,8 +127,6 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         low.append("large or repeated visually incomplete service-card/content modules")
     if service_card_density == "yes":
         low.append("multiple oversized service cards contain sparse content and feel incomplete")
-    if dated_service_icon_grid == "yes":
-        low.append("repeated oversized illustrative icons dominate the service-card grid")
     if mobile_page_viewports >= 12 and long_dated_promo_replicates >= 2:
         high.append("very long mobile page repeats dated graphics and promotional overlays")
     if high and result["score"] < 75:

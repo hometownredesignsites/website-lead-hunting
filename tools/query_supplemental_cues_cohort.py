@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe one supplemental visual cue on the private eight-site cohort."""
+"""Probe supplemental visual cues on private screenshot cohorts."""
 from __future__ import annotations
 
 import base64
@@ -26,7 +26,7 @@ VIEWS_SIX = VIEWS_SEVEN[:-1]
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-dir", type=Path, default=BASE / "inputs/lead_finder")
-    parser.add_argument("--output-dir", type=Path, default=BASE / "results/supplemental_v9_14")
+    parser.add_argument("--output-dir", type=Path, default=BASE / "results/supplemental_v9_16")
     args = parser.parse_args()
     key_path = Path(r"C:\Users\bspilker\Documents\nvidia-api2.txt")
     os.environ["NVIDIA_NIM_API_KEY"] = key_path.read_text(encoding="utf-8").strip()
@@ -67,7 +67,8 @@ def main() -> None:
                 cues, usage = nim_visual_review.request_nim_calibration_cues(api_key, state, assets)
                 break
             except (RuntimeError, OSError) as exc:
-                retryable = isinstance(exc, OSError) or "http 429" in str(exc).casefold()
+                message = str(exc).casefold()
+                retryable = isinstance(exc, OSError) or any(f"http {code}" in message for code in (429, 500, 502, 503, 504))
                 if not retryable or attempt == 5:
                     raise
                 time.sleep(min(30 * (attempt + 1), 120))
@@ -75,15 +76,15 @@ def main() -> None:
             "candidate_id": folder.name,
             "business_name": candidate.get("business_name"),
             "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
-            "probe": "dated_service_icon_grid",
-            "choice": cues["dated_service_icon_grid"]["choice"],
-            "evidence": cues["dated_service_icon_grid"].get("evidence", ""),
+            "probe": "service_card_density",
+            "choice": cues["service_card_density"]["choice"],
+            "evidence": cues["service_card_density"].get("evidence", ""),
             "all_supplemental_cues": cues,
             "usage": usage,
             "human_labels_sent_to_model": False,
             "views_used": list(views),
         }, indent=2) + "\n", encoding="utf-8")
-        print(f"{folder.name}: {cues['dated_service_icon_grid']['choice']}")
+        print(f"{folder.name}: service_card_density={cues['service_card_density']['choice']}")
     os.environ.pop("NVIDIA_NIM_API_KEY", None)
 
 
