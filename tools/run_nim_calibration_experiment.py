@@ -112,14 +112,18 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         high.append("text or UI substantially obscures important imagery in multiple views")
     palette = supplemental_choice("visual_palette_overload")
     sticky_overlap = supplemental_choice("sticky_navigation_overlap")
+    scroll_capture = manifest.get("desktop_scroll_capture") or {}
+    sticky_overlap_count = int(scroll_capture.get("sticky_content_overlap_count") or 0)
+    sticky_overlap_measured = sticky_overlap_count >= 2
     text_legibility = supplemental_choice("text_legibility_severity")
     visual_gaps = supplemental_choice("visual_gap_severity")
     placeholder = supplemental_choice("placeholder_severity")
     service_card_density = supplemental_choice("service_card_density")
     dated_service_icon_grid = supplemental_choice("dated_service_icon_grid")
     if sticky_overlap == "yes":
-        high.append("scrolled screenshots show fixed or sticky navigation covering content")
-    if palette == "yes" and (sticky_overlap == "yes" or counts["mobile_horizontal_clipping"] >= 2):
+        high.append("scrolled screenshots show fixed or sticky navigation covering page content")
+    if palette == "yes" and (sticky_overlap == "yes" or sticky_overlap_measured
+                              or counts["mobile_horizontal_clipping"] >= 2):
         high.append("harsh neon-on-dark palette combines with navigation overlap or repeated mobile clipping")
     if text_legibility in {"moderate", "severe"} and visual_gaps in {"moderate", "severe"}:
         high.append("material text legibility problems combine with major gaps in the page flow")
@@ -154,6 +158,8 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
             "service_card_density": service_card_density,
             "dated_service_icon_grid": dated_service_icon_grid,
         },
+        "sticky_navigation_overlap_measured": sticky_overlap_measured,
+        "sticky_content_overlap_count": sticky_overlap_count,
         "page_flow_context": page_flow_context(manifest),
     }
     return result

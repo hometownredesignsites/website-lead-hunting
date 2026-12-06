@@ -10,6 +10,7 @@ from run_nim_visual_review import (
     build_effective_replicates,
     should_skip_nim,
 )
+from run_nim_calibration_experiment import apply_v9_floors
 
 
 class NimVisualReviewRoutingTests(unittest.TestCase):
@@ -88,6 +89,32 @@ class NimVisualReviewRoutingTests(unittest.TestCase):
         self.assertEqual(calibrated["review"]["visual_opportunity_score"], 50)
         self.assertEqual(calibrated["site_outcome"], "medium")
         self.assertTrue(calibrated["review"]["nim_fallback_calibration_floor"]["applied"])
+
+    def test_verified_sticky_header_content_overlap_applies_high_floor(self):
+        result = {
+            "score": 0,
+            "verdict": "pass",
+            "replicates": [{"cue_answers": {}} for _ in range(3)],
+            "supplemental_calibration_cues": {
+                "visual_palette_overload": {"choice": "yes"},
+                "sticky_navigation_overlap": {"choice": "no"},
+            },
+        }
+        manifest = {"desktop_scroll_capture": {
+            "sticky_content_overlap_count": 2,
+            "sticky_content_overlaps": [
+                {"tag": "p", "text": "Obscured paragraph"},
+                {"tag": "h2", "text": "Covered heading"},
+            ],
+        }}
+
+        calibrated = apply_v9_floors(result, manifest, "uncertain")
+
+        self.assertEqual(calibrated["score"], 75)
+        self.assertEqual(calibrated["verdict"], "high")
+        self.assertTrue(calibrated["calibration"]["sticky_navigation_overlap_measured"])
+        self.assertIn("harsh neon-on-dark palette combines with navigation overlap or repeated mobile clipping",
+                      calibrated["calibration"]["applied_high_floors"])
 
 
 if __name__ == "__main__":

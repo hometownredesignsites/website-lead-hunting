@@ -73,18 +73,48 @@ async def capture(browser, folder: Path) -> dict:
         await page.wait_for_timeout(700)
         position = await page.evaluate("""() => {
             const root = document.scrollingElement || document.documentElement;
-            const nav = [...document.querySelectorAll('header, nav, [role=navigation]')]
+            const navElements = [...document.querySelectorAll('header, nav, [role=navigation]')]
                 .filter(el => {
                     const s = getComputedStyle(el);
                     const r = el.getBoundingClientRect();
                     return (s.position === 'fixed' || s.position === 'sticky') && r.height > 0;
-                }).map(el => {
+                });
+            const nav = navElements.map(el => {
                     const r = el.getBoundingClientRect();
                     return {tag: el.tagName.toLowerCase(), id: el.id || '',
                         top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height)};
                 });
+            const occluders = navElements.map((el, index) => ({el, ...nav[index]}))
+                .filter(item => item.top <= 0 && item.bottom > 0);
+            const overlapItems = [];
+            for (const item of occluders) {
+                const startY = Math.max(8, item.top + 20), endY = Math.min(innerHeight - 8, item.bottom);
+                for (let y = startY; y < endY && overlapItems.length < 30; y += 18) {
+                    for (const x of [innerWidth * .25, innerWidth * .5, innerWidth * .75]) {
+                        const stack = document.elementsFromPoint(Math.round(x), Math.round(y));
+                        const headerIndex = stack.findIndex(el => item.el === el || item.el.contains(el));
+                        if (headerIndex < 0) continue;
+                        const content = stack.slice(headerIndex + 1).find(el => {
+                            if (item.el.contains(el) || ['HTML', 'BODY'].includes(el.tagName)) return false;
+                            const s = getComputedStyle(el), r = el.getBoundingClientRect();
+                            if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity || 1) <= .05 ||
+                                r.width < 2 || r.height < 2) return false;
+                            const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
+                            const media = ['IMG', 'VIDEO', 'SVG', 'CANVAS'].includes(el.tagName);
+                            return media || (text.length >= 3 && text.length <= 240);
+                        });
+                        if (content) {
+                            const text = (content.innerText || content.getAttribute('alt') || content.textContent || '')
+                                .trim().replace(/\\s+/g, ' ');
+                            overlapItems.push({tag: content.tagName.toLowerCase(), text: text.slice(0, 100),
+                                point: {x: Math.round(x), y}});
+                        }
+                    }
+                }
+            }
             return {scrollTop: Math.round(window.scrollY || root.scrollTop),
-                scrollHeight: root.scrollHeight, viewportHeight: root.clientHeight, stickyElements: nav};
+                scrollHeight: root.scrollHeight, viewportHeight: root.clientHeight, stickyElements: nav,
+                stickyContentOverlaps: overlapItems.slice(0, 30)};
         }""")
         path = folder / "desktop_scroll.jpg"
         await page.screenshot(path=str(path), type="jpeg", quality=92, full_page=False,
@@ -106,7 +136,9 @@ async def capture(browser, folder: Path) -> dict:
                        "sticky_elements": position["stickyElements"]})
         manifest["desktop_scroll_capture"] = {"method": "window scroll by 3.15 viewport heights",
                                                "scroll_position_px": position["scrollTop"],
-                                               "sticky_elements": position["stickyElements"]}
+                                               "sticky_elements": position["stickyElements"],
+                                               "sticky_content_overlaps": position["stickyContentOverlaps"],
+                                               "sticky_content_overlap_count": len(position["stickyContentOverlaps"])}
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return {"candidate_id": folder.name, "status": "captured", "http_status": response.status,
                 "final_url": page.url, "screenshot": path.name, "scroll_position_px": position["scrollTop"],
