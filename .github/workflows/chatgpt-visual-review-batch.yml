@@ -220,7 +220,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [[ "$COHORT" == "lead_finder" ]]; then view_mode=six; elif [[ "$COHORT" == "local_v6" ]]; then view_mode=four; else echo "Use review_candidate_ids=local_v6 or lead_finder" >&2; exit 2; fi
+          if [[ "$COHORT" == "lead_finder" ]]; then view_mode=seven; elif [[ "$COHORT" == "local_v6" ]]; then view_mode=four; else echo "Use review_candidate_ids=local_v6 or lead_finder" >&2; exit 2; fi
           input_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/inputs/$COHORT"
           output_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/results/$COHORT/$RUN_ID"
           python tools/run_nim_calibration_experiment.py \

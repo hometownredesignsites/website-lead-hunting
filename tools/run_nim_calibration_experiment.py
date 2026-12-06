@@ -212,7 +212,7 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     passed = 0
     for index, candidate_dir in enumerate(candidates, 1):
-        views = SIX_VIEWS if args.view_mode == "six" else BASE_VIEWS
+        views = SEVEN_VIEWS if args.view_mode == "seven" else SIX_VIEWS if args.view_mode == "six" else BASE_VIEWS
         expected_hashes = {
             f"{name}.jpg": hashlib.sha256((candidate_dir / f"{name}.jpg").read_bytes()).hexdigest()
             for name in views
