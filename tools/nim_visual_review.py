@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+from io import BytesIO
 import json
 import os
 import statistics
+import time
 import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -50,9 +52,9 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     body = {
         "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "messages": [{"role": "user", "content": content}],
-        "temperature": 0.2,
-        "top_p": 0.95,
-        "max_tokens": 4096,
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_tokens": 8192,
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -65,7 +67,9 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         with urlopen(request, timeout=180) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
-        raise RuntimeError(f"NVIDIA NIM returned HTTP {exc.code}; response body suppressed.") from None
+        retry_after = str(exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+        retry_hint = f"; retry-after={retry_after}" if retry_after.isdigit() else ""
+        raise RuntimeError(f"NVIDIA NIM returned HTTP {exc.code}{retry_hint}; response body suppressed.") from None
     except URLError as exc:
         raise RuntimeError(f"NVIDIA NIM connection failed ({type(exc.reason).__name__}).") from None
     if not isinstance(payload, dict):
@@ -106,8 +110,10 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
     justification = str(parsed.get("design_freshness_justification") or "").strip()
     factor_severities, desktop_severity, mobile_severity = cue_factor_severities(cue_answers)
-    desktop_yes = sum(cue_answers[cue_id] == "yes" for cue_id in freshness_cue_ids[:8])
-    mobile_yes = sum(cue_answers[cue_id] == "yes" for cue_id in freshness_cue_ids[8:])
+    desktop_ids = [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_desktop"]]
+    mobile_ids = [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_mobile"]]
+    desktop_yes = sum(cue_answers[cue_id] == "yes" for cue_id in desktop_ids)
+    mobile_yes = sum(cue_answers[cue_id] == "yes" for cue_id in mobile_ids)
     if (desktop_yes or mobile_yes) and factor_severities["design_freshness"] == "none" and not justification:
         raise ValueError("NVIDIA NIM saw dated cues but rated freshness none with no justification.")
     project_timing = parsed.get("project_timing") or {}
@@ -117,7 +123,8 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
             or project_timing.get("substantial_content_precedes") not in {"yes", "no", "unclear"}
             or not str(project_timing.get("evidence") or "").strip()):
         raise ValueError("NVIDIA NIM omitted valid project_timing evidence.")
-    if overflow.get("choice") not in {"yes", "no", "unclear"} or not str(overflow.get("evidence") or "").strip():
+    if (overflow.get("choice") not in {"yes", "no", "unclear"}
+            or (overflow.get("choice") == "yes" and not str(overflow.get("evidence") or "").strip())):
         raise ValueError("NVIDIA NIM omitted mobile_overflow evidence.")
     for cue_id in ("image_text_obstruction", "large_blank_section_gap"):
         if cue_answers[cue_id] == "yes" and not str(cue_evidence.get(cue_id) or "").strip():
@@ -205,6 +212,15 @@ def validate_calibration_cues(parsed: dict) -> dict:
                 or not str(item.get("evidence") or "").strip()):
             raise ValueError(f"NVIDIA NIM omitted valid {cue} evidence.")
         cues[cue] = item
+    for cue in ("visual_palette_overload", "sticky_navigation_overlap", "service_card_density",
+                "dated_service_icon_grid"):
+        item = parsed.get(cue)
+        if (not isinstance(item, dict)
+                or str(item.get("choice") or "").casefold() not in {"yes", "no", "unclear"}
+                or (str(item.get("choice") or "").casefold() == "yes"
+                    and not str(item.get("evidence") or "").strip())):
+            raise ValueError(f"NVIDIA NIM omitted valid {cue} evidence.")
+        cues[cue] = item
     return cues
 
 
@@ -223,15 +239,18 @@ def combine_usage(primary: dict, supplemental: dict) -> dict:
 
 
 def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tuple[dict, dict]:
+    screen_names = tuple(state.get("screenshots", {})) or SCREEN_NAMES
+    screen_list = ", ".join(screen_names)
+    mobile_views = ", ".join(name for name in screen_names if name.startswith("mobile_"))
     prompt = (
-        "Answer these visual observations using only the four labeled desktop/mobile top and mid screenshots. "
+        f"Answer these visual observations using only the attached screenshots: {screen_list}. "
         "Do not browse, infer unseen content, or use any human labels. Mid-view source positions are "
         f"{state.get('page_flow_context')}.\n"
         "project_timing.top_examples: none|one|multiple|unclear for distinct supporting project photos in the top views; "
         "do not count a hero or before/after slider. mid_new_gallery: yes|no|unclear if mid views show new project photos. "
         "substantial_content_precedes: yes|no|unclear if meaningful text/location/form comes before those photos. Cite evidence.\n"
-        "mobile_overflow: yes only if key content is cut off at a mobile left/right edge; vertical continuation is no. Cite evidence.\n"
-        "image_text_obstruction: yes only if the same photographic hero carries BOTH a dense headline plus several claims/benefit lines AND a separate inquiry form or large callout panel over the photo, obscuring substantial image detail. A short headline with one or two buttons alone is no. Cite the screenshot and both overlaid areas.\n"
+        f"mobile_overflow: inspect {mobile_views or 'the mobile screenshots'}; yes only if key content is cut off at a mobile left/right edge; vertical continuation is no. Cite evidence.\n"
+        "image_text_obstruction: yes only when the same photographic hero carries BOTH a headline plus at least three separate claim/benefit lines AND a separate inquiry form panel with visible text-entry fields, so the combination covers meaningful parts of the photo. Cite the copy, fields, and obscured area. A normal headline, brief sentence, and ordinary CTA buttons are no; buttons are not form fields.\n"
         "large_blank_section_gap: yes only when a visible project/gallery heading is followed by no project photo and a mostly empty "
         "region occupying more than half the remaining mid screenshot. Cite heading and view.\n"
         "visual_gap_severity: none|minor|moderate|severe for repeated unusually large empty intervals between page sections "
@@ -240,8 +259,12 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         "the text is not practically readable at the shown viewport. Cite the view and text.\n"
         "mobile_compression_severity: none|minor|moderate|severe when mobile content is squeezed into a narrow strip or important content "
         "is clipped/crowded; severe means the layout materially prevents reading or use. Do not use document-width measurements. Cite visible evidence.\n"
-        "placeholder_severity: none|minor|moderate|severe for visible blank logos, image placeholders, or empty service cards that interrupt "
-        "the composition; severe means pervasive placeholders dominate multiple sections. Cite evidence.\n"
+        "placeholder_severity: none|minor|moderate|severe for visible blank logos, image placeholders, or empty service cards in any supplied view that interrupt "
+        "the composition; include service cards with conspicuously large blank areas or sparse content that feel incomplete, but do not count ordinary whitespace or well-filled cards. Severe means pervasive placeholders dominate multiple sections. Cite evidence.\n"
+        "visual_palette_overload: yes|no|unclear. Look across desktop_mid, desktop_lower, mobile_mid, mobile_lower, and desktop_scroll. Is near-black used as the background for most of the visible page, with fluorescent/neon lime used repeatedly for large bands, card panels, outlines, and major buttons? Say yes when black and electric lime form the dominant repeated pairing, not only one small accent. Cite the large background/green regions and buttons.\n"
+        "sticky_navigation_overlap: yes|no|unclear. Inspect desktop_scroll first: compare the fixed/sticky header's bottom edge with page text at the top of the scrolled viewport. Answer yes if any heading or body text is visibly behind or crossed by the header/divider, even if partly readable. A header that ends above the next content is no. Cite the view and intersected text.\n"
+        "service_card_density: yes|no|unclear. Are at least two service/feature cards unusually tall or wide for the amount of content, with conspicuous unused space around only an icon, short heading, and brief copy, so the cards look empty or incomplete? Count no for cards that are normally padded and contain substantial copy or clear content. Cite the card grid and views.\n"
+        "dated_service_icon_grid: yes|no|unclear. Do three or more service/feature cards repeat large illustrative 3D or emoji-like icons with centered text and buttons, making the grid feel template-like or dated? Answer yes only if the oversized generic illustrations dominate the cards; do not count compact flat icons or polished photography cards. Cite the card grid and views.\n"
         "Return one JSON object only, with this exact shape and no additional prose: "
         '{"project_timing":{"top_examples":"none|one|multiple|unclear","mid_new_gallery":"yes|no|unclear",'
         '"substantial_content_precedes":"yes|no|unclear","evidence":"..."},'
@@ -251,10 +274,14 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         '"visual_gap_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
         '"text_legibility_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
         '"mobile_compression_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
-        '"placeholder_severity":{"choice":"none|minor|moderate|severe","evidence":"..."}}'
+        '"placeholder_severity":{"choice":"none|minor|moderate|severe","evidence":"..."},'
+        '"visual_palette_overload":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"sticky_navigation_overlap":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"service_card_density":{"choice":"yes|no|unclear","evidence":"..."},'
+        '"dated_service_icon_grid":{"choice":"yes|no|unclear","evidence":"..."}}'
     )
     content = [{"type": "text", "text": prompt}]
-    for name in ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid"):
+    for name in screen_names:
         ref = state["screenshots"][name]
         content.append({"type": "text", "text": f"Screenshot: {name}"})
         content.append({"type": "image_url", "image_url": {
@@ -262,7 +289,7 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         }})
     body = {"model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
             "messages": [{"role": "user", "content": content}],
-            "temperature": 0.2, "top_p": 0.95, "max_tokens": 1800,
+            "temperature": 0.0, "top_p": 1.0, "max_tokens": 1800,
             "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
     request = Request(API_URL, data=json.dumps(body).encode("utf-8"), headers={
         "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
@@ -290,7 +317,7 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
 def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: int = 3,
              audit_factor_assessments: dict | None = None, page_flow_context: str = "not available") -> dict:
     refs, assets = {}, {}
-    prepared = []
+    prepared_bytes = 0
     for name in SCREEN_NAMES:
         path = screenshot_dir / f"{name}.jpg"
         if not path.is_file():
@@ -300,18 +327,20 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         with Image.open(path) as original:
             image = ImageOps.exif_transpose(original).convert("RGB")
             image.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
-            image.save(path, format="JPEG", quality=86, optimize=True, progressive=False)
-        prepared.append(path)
+            buffer = BytesIO()
+            image.save(buffer, format="JPEG", quality=86, optimize=True, progressive=False)
+            image_bytes = buffer.getvalue()
+        prepared_bytes += len(image_bytes)
         ref = f"nim-{uuid.uuid4()}"
         refs[name] = ref
-        assets[ref] = {"type": "image", "format": "jpg", "data_base64": base64.b64encode(path.read_bytes()).decode("ascii")}
-    if sum(path.stat().st_size for path in prepared) * 4 // 3 > 30 * 1024 * 1024:
+        assets[ref] = {"type": "image", "format": "jpg", "data_base64": base64.b64encode(image_bytes).decode("ascii")}
+    if prepared_bytes * 4 // 3 > 30 * 1024 * 1024:
         raise ValueError("Prepared NIM screenshots exceed the safe request-size budget.")
     state = {
         "business": record.get("business_name"),
         "website": record.get("final_url") or record.get("canonical_url"),
         "screenshots": refs,
-        "instruction": "Judge visual design only from these four standard desktop/mobile top and mid screenshots. Do not browse, infer unseen content, or use automated technical audit findings.",
+        "instruction": f"Judge visual design only from these supplied screenshots: {', '.join(SCREEN_NAMES)}. Do not browse, infer unseen content, or use automated technical audit findings.",
         "page_flow_context": page_flow_context,
     }
     audit = script_audit_summary(record)
@@ -319,7 +348,7 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
     for replicate in range(1, replicate_count + 1):
         response = None
         last_error = None
-        for attempt in range(3):
+        for attempt in range(4):
             try:
                 response = request_nim(api_key, state, assets)
                 break
@@ -328,14 +357,24 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                 message = str(exc).lower()
                 retryable = (
                     isinstance(exc, (ConnectionError, TimeoutError, URLError))
-                    or (isinstance(exc, RuntimeError) and "connection" in message)
+                    or (isinstance(exc, RuntimeError) and (
+                        "connection" in message
+                        or any(f"http {code}" in message for code in (429, 500, 502, 503, 504))))
                     or (isinstance(exc, ValueError) and any(token in message for token in (
                         "omitted cue", "omitted evidence", "invalid json", "invalid project_timing",
                         "omitted mobile_overflow", "invalid ",
                     )))
                 )
-                if not retryable or attempt == 2:
+                if not retryable or attempt == 3:
                     raise
+                retry_after = 0
+                if "retry-after=" in message:
+                    try:
+                        retry_after = int(message.split("retry-after=", 1)[1].split(";", 1)[0])
+                    except ValueError:
+                        retry_after = 0
+                delay = max(retry_after, min(8 * (2 ** attempt), 32))
+                time.sleep(delay)
         if response is None:
             raise last_error or RuntimeError("NVIDIA NIM did not produce a cue assessment.")
         answers = response.get("answers") or {}
@@ -418,6 +457,28 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                         "design_freshness_justification": response.get("design_freshness_justification"),
                         "calibration_cues": response.get("calibration_cues"),
                         "scoring": scored})
+    supplemental_cues = None
+    supplemental_usage = {}
+    last_supplemental_error = None
+    for attempt in range(4):
+        try:
+            supplemental_cues, supplemental_usage = request_nim_calibration_cues(api_key, state, assets)
+            break
+        except Exception as exc:
+            last_supplemental_error = exc
+            message = str(exc).lower()
+            retryable = (
+                isinstance(exc, (ConnectionError, TimeoutError, URLError))
+                or (isinstance(exc, RuntimeError) and (
+                    "connection" in message
+                    or any(f"http {code}" in message for code in (429, 500, 502, 503, 504))))
+                or (isinstance(exc, ValueError) and "omitted" in message)
+            )
+            if not retryable or attempt == 3:
+                raise
+            time.sleep(min(8 * (2 ** attempt), 32))
+    if supplemental_cues is None:
+        raise last_supplemental_error or RuntimeError("NVIDIA NIM did not produce supplemental visual cues.")
     mean = statistics.mean(scores)
     score = int(mean + 0.5)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
@@ -426,7 +487,8 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         "status": "passed", "replicates_required": replicate_count,
         "replicates_completed": len(results), "replicate_scores": scores,
         "mean_score": mean, "score": score, "verdict": verdict,
-        "replicates": results,
+        "replicates": results, "supplemental_calibration_cues": supplemental_cues,
+        "supplemental_calibration_usage": supplemental_usage,
     }
 
 

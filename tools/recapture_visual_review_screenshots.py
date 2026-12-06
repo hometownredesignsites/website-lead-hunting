@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -89,6 +90,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         output_dir.mkdir(parents=True, exist_ok=True)
         top_target = output_dir / f"{viewport_name}_top.png"
         mid_target = output_dir / f"{viewport_name}_mid.png"
+        lower_target = output_dir / f"{viewport_name}_lower.png"
         await page.screenshot(path=str(top_target), full_page=False, animations="disabled", timeout=45000)
         flow = await inspect_page_flow(page)
         top_page_flow = flow
@@ -199,12 +201,26 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         methods_used = [item["method"] for item in observed_positions
                         if item.get("method") != "screenshot-capture"]
         await page.screenshot(path=str(mid_target), full_page=False, animations="disabled", timeout=45000)
+        lower_scroll_px = int(max(0, capture_state.get("rootMax") or 0) * 0.72)
+        if lower_scroll_px:
+            await page.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", lower_scroll_px)
+        else:
+            for _ in range(4):
+                await page.keyboard.press("PageDown")
+                await page.wait_for_timeout(150)
+        await page.wait_for_timeout(400)
+        lower_state = await measure_scroll_state()
+        await page.screenshot(path=str(lower_target), full_page=False, animations="disabled", timeout=45000)
         with Image.open(top_target) as image:
             width, height = image.size
             image.verify()
         with Image.open(mid_target) as image:
             if image.size != (viewport["width"], viewport["height"]):
                 raise RuntimeError(f"Unexpected {viewport_name} mid screenshot dimensions: {image.size}")
+            image.verify()
+        with Image.open(lower_target) as image:
+            if image.size != (viewport["width"], viewport["height"]):
+                raise RuntimeError(f"Unexpected {viewport_name} lower screenshot dimensions: {image.size}")
             image.verify()
         max_observed = max((scroll_depth(state) for state in observed_positions), default=0)
         capture_scroll_px = scroll_depth(capture_state)
@@ -218,6 +234,8 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             "final_url": final_url,
             "path": top_target.name,
             "mid_path": mid_target.name,
+            "lower_path": lower_target.name,
+            "lower_capture_scroll_px": int(lower_state.get("windowY") or lower_state.get("rootY") or 0),
             "page_flow": top_page_flow,
             "hero_media": top_page_flow.get("hero_media", {}),
             "mid_capture_target": capture_target,
@@ -240,7 +258,10 @@ async def recapture(url: str, output_dir: Path) -> dict:
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=False)
+        executable_path = os.environ.get("WEBSITE_CAPTURE_CHROMIUM_EXECUTABLE") or None
+        headless = os.environ.get("WEBSITE_CAPTURE_HEADLESS", "false").strip().lower() == "true"
+        browser = await playwright.chromium.launch(
+            headless=headless, executable_path=executable_path)
         try:
             results = []
             for viewport_name in ("desktop", "mobile"):
