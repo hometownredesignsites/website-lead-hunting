@@ -27,6 +27,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-dir", type=Path, default=BASE / "inputs/lead_finder")
     parser.add_argument("--output-dir", type=Path, default=BASE / "results/supplemental_v9_16")
+    parser.add_argument("--focused-card-replicates", type=int, default=0,
+                        help="Run a repeated one-question card cue instead of the full supplemental question set.")
     args = parser.parse_args()
     key_path = Path(r"C:\Users\bspilker\Documents\nvidia-api2.txt")
     os.environ["NVIDIA_NIM_API_KEY"] = key_path.read_text(encoding="utf-8").strip()
@@ -62,13 +64,50 @@ def main() -> None:
             "screenshots": refs,
             "page_flow_context": "visually evaluate supplied page views only",
         }
+        if args.focused_card_replicates:
+            responses, usage_parts = [], []
+            for replicate in range(1, args.focused_card_replicates + 1):
+                for attempt in range(6):
+                    try:
+                        cue, usage_part = nim_visual_review.request_nim_service_card_density(api_key, state, assets)
+                        break
+                    except (RuntimeError, OSError) as exc:
+                        message = str(exc).casefold()
+                        retryable = (isinstance(exc, OSError) or "connection" in message or "timeout" in message
+                                     or any(f"http {code}" in message for code in (429, 500, 502, 503, 504)))
+                        if not retryable or attempt == 5:
+                            raise
+                        time.sleep(min(30 * (attempt + 1), 120))
+                responses.append({"replicate": replicate, **cue})
+                usage_parts.append(usage_part)
+            yes_count = sum(item["choice"] == "yes" for item in responses)
+            no_count = sum(item["choice"] == "no" for item in responses)
+            choice = "yes" if yes_count > len(responses) / 2 else "no" if no_count > len(responses) / 2 else "unclear"
+            evidence = " ".join(item["evidence"] for item in responses if item["choice"] == choice)
+            usage = {key: sum(part.get(key, 0) for part in usage_parts if isinstance(part.get(key), (int, float)))
+                     for key in {k for part in usage_parts for k in part if isinstance(part.get(k), (int, float))}}
+            out_path.write_text(json.dumps({
+                "candidate_id": folder.name,
+                "business_name": candidate.get("business_name"),
+                "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                "probe": "focused_service_card_density",
+                "choice": choice,
+                "evidence": evidence,
+                "replicates": responses,
+                "usage": usage,
+                "human_labels_sent_to_model": False,
+                "views_used": list(views),
+            }, indent=2) + "\n", encoding="utf-8")
+            print(f"{folder.name}: focused service_card_density={choice} ({yes_count} yes / {no_count} no)")
+            continue
         for attempt in range(6):
             try:
                 cues, usage = nim_visual_review.request_nim_calibration_cues(api_key, state, assets)
                 break
             except (RuntimeError, OSError) as exc:
                 message = str(exc).casefold()
-                retryable = isinstance(exc, OSError) or any(f"http {code}" in message for code in (429, 500, 502, 503, 504))
+                retryable = (isinstance(exc, OSError) or "connection" in message or "timeout" in message
+                             or any(f"http {code}" in message for code in (429, 500, 502, 503, 504)))
                 if not retryable or attempt == 5:
                     raise
                 time.sleep(min(30 * (attempt + 1), 120))

@@ -314,6 +314,58 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
     return validate_calibration_cues(parsed), payload.get("usage") or {}
 
 
+def request_nim_service_card_density(api_key: str, state: dict, assets: dict) -> tuple[dict, dict]:
+    """Ask one focused, screenshot-only question about bulky repeated feature cards."""
+    screen_names = tuple(state.get("screenshots", {})) or SCREEN_NAMES
+    prompt = (
+        f"Use only these supplied screenshots: {', '.join(screen_names)}. Do not browse or use human labels. "
+        "Inspect visible service, feature, or benefit card grids. Return JSON only with this exact shape: "
+        '{"choice":"yes|no|unclear","evidence":"..."}. '
+        "Answer yes only when at least three adjacent cards repeat large colorful decorative illustrations "
+        "that occupy roughly 40% or more of each card's width, above centered heading, paragraph, and button, "
+        "and generous gaps/padding make the cards look disproportionately tall or visually bulky. "
+        "The icons may be trophy, phone, award-seal, or similar illustrations; evaluate their size and the repeated card composition, "
+        "even if the cards contain copy and buttons. Answer no for compact flat icons, photo cards, or normally proportioned cards. "
+        "If the supplied views do not show enough of a repeated grid, answer unclear. Cite the screenshot, number of cards, "
+        "illustration size relative to card width, and spacing that supports your answer."
+    )
+    content = [{"type": "text", "text": prompt}]
+    for name in screen_names:
+        ref = state["screenshots"][name]
+        content.append({"type": "text", "text": f"Screenshot: {name}"})
+        content.append({"type": "image_url", "image_url": {
+            "url": "data:image/jpeg;base64," + assets[ref]["data_base64"]
+        }})
+    body = {"model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0.0, "top_p": 1.0, "max_tokens": 300,
+            "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
+    request = Request(API_URL, data=json.dumps(body).encode("utf-8"), headers={
+        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+        "Accept": "application/json",
+    }, method="POST")
+    try:
+        with urlopen(request, timeout=180) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"NVIDIA NIM focused card-cue request returned HTTP {exc.code}; response body suppressed.") from None
+    except URLError as exc:
+        raise RuntimeError(f"NVIDIA NIM focused card-cue request failed ({type(exc.reason).__name__}).") from None
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not choices:
+        raise ValueError("NVIDIA NIM focused card-cue request returned no completion.")
+    response_text = (choices[0].get("message") or {}).get("content") or ""
+    if isinstance(response_text, list):
+        response_text = "".join(part.get("text", "") for part in response_text if isinstance(part, dict))
+    parsed = parse_json_object(response_text, lambda obj: "choice" in obj and "evidence" in obj)
+    choice = str(parsed.get("choice") or "").casefold()
+    if choice not in {"yes", "no", "unclear"}:
+        raise ValueError("NVIDIA NIM focused card-cue request returned an invalid choice.")
+    if choice == "yes" and not str(parsed.get("evidence") or "").strip():
+        raise ValueError("NVIDIA NIM focused card-cue request omitted evidence.")
+    return {"choice": choice, "evidence": str(parsed.get("evidence") or "")}, payload.get("usage") or {}
+
+
 def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: int = 3,
              audit_factor_assessments: dict | None = None, page_flow_context: str = "not available") -> dict:
     refs, assets = {}, {}
@@ -479,6 +531,46 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             time.sleep(min(8 * (2 ** attempt), 32))
     if supplemental_cues is None:
         raise last_supplemental_error or RuntimeError("NVIDIA NIM did not produce supplemental visual cues.")
+    focused_card_replicates, focused_card_usage_parts = [], []
+    for replicate in range(1, 4):
+        cue = usage = None
+        last_card_error = None
+        for attempt in range(4):
+            try:
+                cue, usage = request_nim_service_card_density(api_key, state, assets)
+                break
+            except Exception as exc:
+                last_card_error = exc
+                message = str(exc).casefold()
+                retryable = (
+                    isinstance(exc, (ConnectionError, TimeoutError, URLError))
+                    or (isinstance(exc, RuntimeError) and (
+                        "connection" in message
+                        or any(f"http {code}" in message for code in (429, 500, 502, 503, 504))))
+                    or (isinstance(exc, ValueError) and "invalid" in message)
+                )
+                if not retryable or attempt == 3:
+                    raise
+                time.sleep(min(8 * (2 ** attempt), 32))
+        if cue is None:
+            raise last_card_error or RuntimeError("NVIDIA NIM did not produce focused card-density evidence.")
+        focused_card_replicates.append({"replicate": replicate, **cue, "usage": usage})
+        focused_card_usage_parts.append(usage or {})
+    focused_yes = sum(item["choice"] == "yes" for item in focused_card_replicates)
+    focused_no = sum(item["choice"] == "no" for item in focused_card_replicates)
+    focused_choice = "yes" if focused_yes >= 2 else "no" if focused_no >= 2 else "unclear"
+    focused_evidence = " ".join(
+        item["evidence"] for item in focused_card_replicates if item["choice"] == focused_choice)
+    supplemental_cues["service_card_density"] = {
+        "choice": focused_choice,
+        "evidence": f"Focused 3-replicate majority: {focused_yes} yes, {focused_no} no. {focused_evidence}".strip(),
+    }
+    focused_usage = {
+        key: sum(part.get(key, 0) for part in focused_card_usage_parts if isinstance(part.get(key), (int, float)))
+        for key in {key for part in focused_card_usage_parts for key in part
+                    if isinstance(part.get(key), (int, float))}
+    }
+    supplemental_usage = combine_usage(supplemental_usage, focused_usage)
     mean = statistics.mean(scores)
     score = int(mean + 0.5)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
@@ -488,6 +580,7 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         "replicates_completed": len(results), "replicate_scores": scores,
         "mean_score": mean, "score": score, "verdict": verdict,
         "replicates": results, "supplemental_calibration_cues": supplemental_cues,
+        "focused_service_card_density_replicates": focused_card_replicates,
         "supplemental_calibration_usage": supplemental_usage,
     }
 
