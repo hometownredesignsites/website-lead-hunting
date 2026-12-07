@@ -150,7 +150,11 @@ def main() -> int:
             and broken_image_factor.get("state") == "assessed"
             and "screenshot" in str(broken_image_factor.get("source", "")).casefold()
         )
-        scorecard = normalize_and_score(factors, audit)
+        scorecard = normalize_and_score(
+            factors,
+            audit,
+            stale_copyright_points_over_two_years=15,
+        )
         review["factor_assessments"] = scorecard["factors"]
         errors.extend(scorecard["errors"])
         for key, factor in scorecard["factors"].items():
@@ -176,7 +180,7 @@ def main() -> int:
         review["review_execution_status"] = "completed"
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "Python-only sum of assessed factor points; screenshot design-freshness points are none=0, minor=5, moderate=40, severe=60 and other screenshot factors are none=0, minor=5, moderate=25, severe=50; technical audit factors broken_images and interactions use none=0, minor=1, moderate=5, severe=10; an over-two-year-old copyright adds 10 points and 20 more when paired with moderate/severe dated styling, while a one- or two-year-old date adds 5; not_applicable factors contribute zero; uncertain factors produce a null score; prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor; capped at 100",
+            "method": "Python-only sum of assessed factor points; screenshot design-freshness points are none=0, minor=5, moderate=40, severe=60 and other screenshot factors are none=0, minor=5, moderate=25, severe=50; technical audit factors broken_images and interactions use none=0, minor=1, moderate=5, severe=10; for ChatGPT, an over-two-year-old copyright adds 15 points and 20 more when paired with moderate/severe dated styling, while a one- or two-year-old date adds 5; not_applicable factors contribute zero; uncertain factors produce a null score; prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor; capped at 100",
             "factor_points": {key: {"state": scorecard["factors"][key]["state"], "severity": scorecard["factors"][key]["severity"], "points": value} for key, value in scorecard.get("factor_points", {}).items()},
             "hero_media_status": scorecard.get("hero_media_status"),
             "hero_media_absence_points": scorecard.get("hero_media_absence_points", 0),

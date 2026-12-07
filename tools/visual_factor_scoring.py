@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v16"
+ASSESSMENT_VERSION = "fixed-factors-v17"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -332,7 +332,12 @@ def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_availa
     return factors
 
 
-def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
+def normalize_and_score(
+    factors: dict,
+    audit: dict | None = None,
+    *,
+    stale_copyright_points_over_two_years: int = 10,
+) -> dict:
     """Validate factor evidence and apply deterministic floors for major redesign signals."""
     factors = dict(factors or {})
     hero_video_present = apply_first_view_video_overrides(factors, audit or {})
@@ -415,15 +420,16 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
                    if isinstance(year, int) and not isinstance(year, bool)]
     year_ages = ([current_year - year for year in valid_years]
                  if isinstance(current_year, int) and not isinstance(current_year, bool) else [])
+    stale_copyright_is_old = any(age > 2 for age in year_ages)
     stale_copyright_points = (
-        10 if any(age > 2 for age in year_ages)
+        stale_copyright_points_over_two_years if stale_copyright_is_old
         else 5 if any(age > 0 for age in year_ages)
         else 0
     )
     dated_style_severity = (normalized.get("design_freshness") or {}).get("severity")
     dated_style_corroboration_points = (
         DATED_STYLE_OLD_COPYRIGHT_BONUS
-        if stale_copyright_points >= 10 and dated_style_severity in {"moderate", "severe"}
+        if stale_copyright_is_old and dated_style_severity in {"moderate", "severe"}
         else 0
     )
     if hero_absence_points:
