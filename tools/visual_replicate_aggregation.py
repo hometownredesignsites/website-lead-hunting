@@ -77,6 +77,12 @@ def has_specific_scored_factor_evidence(review: dict[str, Any]) -> bool:
             # A high design-freshness score needs more than a taste judgment:
             # multiple observable dated patterns must recur across areas.
             datedness_is_explicit = any(marker in normalized for marker in _DATEDNESS_MARKERS)
+            # NIM's calibrated factor contract requires a moderate/severe
+            # design-freshness label to be supported by dated cues. Preserve
+            # the concrete multi-cue and multi-area checks below while
+            # accepting that structured severity as the datedness assertion.
+            if str(review.get("provider") or "").casefold() == "nim":
+                datedness_is_explicit = datedness_is_explicit or factor.get("severity") in {"moderate", "severe"}
             if not datedness_is_explicit or matched_groups < 2 or matched_areas < 2:
                 continue
         else:

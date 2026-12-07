@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 from prepare_chatgpt_visual_review import load_candidate, script_audit_summary
 from nim_visual_cue_calibration import CUE_QUESTIONS, cue_factor_severities, make_cue_prompt
 from visual_factor_scoring import normalize_and_score
+from visual_replicate_aggregation import choose_aggregate_score
 
 
 API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
@@ -576,14 +577,30 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                     if isinstance(part.get(key), (int, float))}
     }
     supplemental_usage = combine_usage(supplemental_usage, focused_usage)
-    mean = statistics.mean(scores)
-    score = int(mean + 0.5)
+    aggregate_reviews = []
+    for item in results:
+        scoring = item["scoring"]
+        aggregate_reviews.append({
+            "provider": "NIM",
+            "visual_opportunity_score": scoring["score"],
+            "scorecard_validation_status": "valid",
+            "factor_assessments": scoring.get("factors") or {},
+            "score_calibration": {"factor_points": {
+                key: {"points": value}
+                for key, value in (scoring.get("factor_points") or {}).items()
+            }},
+        })
+    aggregation = choose_aggregate_score(aggregate_reviews)
+    mean = aggregation["mean"]
+    score = aggregation["score"]
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     return {
         "provider": "NIM", "model": results[-1].get("model"),
         "status": "passed", "replicates_required": replicate_count,
         "replicates_completed": len(results), "replicate_scores": scores,
         "mean_score": mean, "score": score, "verdict": verdict,
+        "replicate_aggregation": aggregation["method"],
+        "disagreement": aggregation,
         "replicates": results, "supplemental_calibration_cues": supplemental_cues,
         "focused_service_card_density_replicates": focused_card_replicates,
         "supplemental_calibration_usage": supplemental_usage,

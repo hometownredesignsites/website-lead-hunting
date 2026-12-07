@@ -187,7 +187,7 @@ def apply_event(repo: Path, event: dict) -> dict:
         }
         row[f"replicate_{index}_factor_points_json"] = serialize_points(factor_points)
         row[f"replicate_{index}_evidence_supported"] = str(
-            has_specific_scored_factor_evidence(review)
+            has_specific_scored_factor_evidence({**review, "provider": provider})
         ).lower()
     elif not row.get(f"replicate_{index}_score"):
         row[f"replicate_{index}_status"] = status if status in {"retry-needed", "failed"} else "uncertain"
@@ -209,10 +209,10 @@ def apply_event(repo: Path, event: dict) -> dict:
             {"score": int(exact + 0.5), "range": max(scores) - min(scores),
              "method": "jev_arithmetic_mean_rounded_half_up",
              "disagreement_review_required": False, "override_applied": False}
-            if provider in {"Jev", "NIM"} else choose_aggregate_values(scores, highest_evidence_supported)
+            if provider == "Jev" else choose_aggregate_values(scores, highest_evidence_supported)
         )
-        if provider in {"Jev", "NIM"}:
-            aggregation["method"] = f"{provider.lower()}_arithmetic_mean_rounded_half_up"
+        if provider == "Jev":
+            aggregation["method"] = "jev_arithmetic_mean_rounded_half_up"
         score = aggregation["score"]
         row["average_score_exact"] = f"{exact:.2f}"
         row["score"] = str(score)
