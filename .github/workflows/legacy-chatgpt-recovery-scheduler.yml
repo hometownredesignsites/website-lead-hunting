@@ -3,7 +3,9 @@ run-name: Pace legacy ChatGPT recovery queue
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    # Retry on several off-hour ticks; the durable private rate gate still
+    # permits no more than one site dispatch in any 60-minute window.
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 permissions:
