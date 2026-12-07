@@ -68,6 +68,13 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                  for calibration in replicate_calibrations
              ))
         )
+        applied_dated_style_corroboration_points = (
+            (replicate_calibrations[selected_index - 1].get("dated_style_corroboration_points", 0)
+             if selected_index else statistics.mean(
+                 calibration.get("dated_style_corroboration_points", 0)
+                 for calibration in replicate_calibrations
+             ))
+        )
         method = (
             f"Score range was {aggregation['range']} (trigger >= {aggregation['threshold_points']}); "
             f"{'used the highest valid, evidence-supported replicate ' + str(aggregation['selected_replicate']) if aggregation['override_applied'] else 'used the arithmetic mean because the maximum-score evidence did not qualify' if aggregation['disagreement_review_required'] else 'used the arithmetic mean'}; rounded half up for means; applied Pass/Medium/High bands afterward."
@@ -95,6 +102,11 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                 "stale_copyright_points_applied": applied_stale_copyright_points,
                 "stale_copyright_points_mean": statistics.mean(
                     calibration.get("stale_copyright_points", 0) for calibration in replicate_calibrations
+                ),
+                "dated_style_corroboration_points_applied": applied_dated_style_corroboration_points,
+                "dated_style_corroboration_points_mean": statistics.mean(
+                    calibration.get("dated_style_corroboration_points", 0)
+                    for calibration in replicate_calibrations
                 ),
                 "replicate_scores": scores,
                 "replicate_score_mean": exact_mean,

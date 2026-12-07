@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v15"
+ASSESSMENT_VERSION = "fixed-factors-v16"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -16,6 +16,8 @@ FACTORS = {
     "interactions": "Interactions",
 }
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
+DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 40, "severe": 60}
+DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
 # Technical audit findings support redesign triage, but should not outweigh the
 # five screenshot-based factors. A single broken link or control is a minor
 # signal, not enough by itself to turn a sound visual site into a High lead.
@@ -391,17 +393,39 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
         return {"errors": [], "factors": normalized, "score": None, "verdict": "uncertain",
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,
                 "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present}
-    points = {
-        key: ((TECHNICAL_SEVERITY_POINTS if key in {"broken_images", "interactions"}
-               else SEVERITY_POINTS)[item["severity"]] if item["state"] == "assessed" else 0)
-        for key, item in normalized.items()
-    }
-    # Freshness is scored using its ordinary severity points. A model's
-    # "moderate" label is not evidence for a separate severe-sized floor.
+    points = {}
+    for key, item in normalized.items():
+        if item["state"] != "assessed":
+            points[key] = 0
+        elif key == "design_freshness":
+            points[key] = DESIGN_FRESHNESS_POINTS[item["severity"]]
+        elif key in {"broken_images", "interactions"}:
+            points[key] = TECHNICAL_SEVERITY_POINTS[item["severity"]]
+        else:
+            points[key] = SEVERITY_POINTS[item["severity"]]
+
+    # An old displayed copyright date is separate, source-backed evidence.
+    # When it accompanies moderate/severe dated styling, its corroboration
+    # bonus raises the combined score without assigning design severity alone.
     dated_design_floor_points = 0
-    # Copyright dates are weak content clues, not visual redesign evidence.
-    # Keep the field for scorecard compatibility while excluding it from score.
-    stale_copyright_points = 0
+    copyright_signal = (audit or {}).get("copyright_footer_signal") or {}
+    current_year = copyright_signal.get("current_year")
+    displayed_years = copyright_signal.get("displayed_years") or []
+    valid_years = [year for year in displayed_years
+                   if isinstance(year, int) and not isinstance(year, bool)]
+    year_ages = ([current_year - year for year in valid_years]
+                 if isinstance(current_year, int) and not isinstance(current_year, bool) else [])
+    stale_copyright_points = (
+        10 if any(age > 2 for age in year_ages)
+        else 5 if any(age > 0 for age in year_ages)
+        else 0
+    )
+    dated_style_severity = (normalized.get("design_freshness") or {}).get("severity")
+    dated_style_corroboration_points = (
+        DATED_STYLE_OLD_COPYRIGHT_BONUS
+        if stale_copyright_points >= 10 and dated_style_severity in {"moderate", "severe"}
+        else 0
+    )
     if hero_absence_points:
         # The missing first-view image/video is one named issue. It replaces a
         # weaker model rating for that same root cause and never double-counts it.
@@ -410,7 +434,7 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
         # User rubric: a prominent first-view video is assumed to play and
         # makes the hero-imagery factor neutral regardless of model judgment.
         points["hero_imagery"] = 0
-    score = min(100, sum(points.values()))
+    score = min(100, sum(points.values()) + stale_copyright_points + dated_style_corroboration_points)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     return {"errors": [], "factors": normalized, "factor_points": points,
             "hero_media_absence_points": hero_absence_points,
@@ -418,4 +442,5 @@ def normalize_and_score(factors: dict, audit: dict | None = None) -> dict:
             "hero_video_present": hero_video_present,
             "dated_design_floor_points": dated_design_floor_points,
             "stale_copyright_points": stale_copyright_points,
+            "dated_style_corroboration_points": dated_style_corroboration_points,
             "score": score, "verdict": verdict, "uncertain_factors": []}

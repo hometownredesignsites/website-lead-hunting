@@ -176,13 +176,14 @@ def main() -> int:
         review["review_execution_status"] = "completed"
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "Python-only sum of assessed factor points; visual screenshot factors use none=0, minor=5, moderate=25, severe=50; technical audit factors broken_images and interactions use none=0, minor=1, moderate=5, severe=10; not_applicable factors contribute zero; uncertain factors produce a null score and uncertain site outcome; prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor; design freshness uses ordinary factor points with no extra floor; copyright dates add no visual redesign points; capped at 100",
+            "method": "Python-only sum of assessed factor points; screenshot design-freshness points are none=0, minor=5, moderate=40, severe=60 and other screenshot factors are none=0, minor=5, moderate=25, severe=50; technical audit factors broken_images and interactions use none=0, minor=1, moderate=5, severe=10; an over-two-year-old copyright adds 10 points and 20 more when paired with moderate/severe dated styling, while a one- or two-year-old date adds 5; not_applicable factors contribute zero; uncertain factors produce a null score; prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor; capped at 100",
             "factor_points": {key: {"state": scorecard["factors"][key]["state"], "severity": scorecard["factors"][key]["severity"], "points": value} for key, value in scorecard.get("factor_points", {}).items()},
             "hero_media_status": scorecard.get("hero_media_status"),
             "hero_media_absence_points": scorecard.get("hero_media_absence_points", 0),
             "hero_video_present": scorecard.get("hero_video_present", hero_video_present),
             "dated_design_floor_points": scorecard.get("dated_design_floor_points", 0),
             "stale_copyright_points": scorecard.get("stale_copyright_points", 0),
+            "dated_style_corroboration_points": scorecard.get("dated_style_corroboration_points", 0),
             "uncertain_factors": scorecard["uncertain_factors"],
             "broken_image_screenshot_fallback_used": broken_image_fallback_used,
         }

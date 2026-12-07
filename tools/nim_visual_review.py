@@ -504,7 +504,10 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             points["design_freshness"] = max(points.get("design_freshness", 0), 50)
             scored["factor_points"] = points
             scored["dated_design_floor_points"] = 50
-            scored["score"] = min(100, sum(points.values()))
+            scored["score"] = min(
+                100, sum(points.values()) + scored.get("stale_copyright_points", 0)
+                + scored.get("dated_style_corroboration_points", 0)
+            )
             scored["verdict"] = ("pass" if scored["score"] < 50
                                  else "medium" if scored["score"] < 75 else "high")
         scores.append(scored["score"])
@@ -588,7 +591,8 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             "score_calibration": {"factor_points": {
                 key: {"points": value}
                 for key, value in (scoring.get("factor_points") or {}).items()
-            }},
+            }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
+                "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0)},
         })
     aggregation = choose_aggregate_score(aggregate_reviews)
     mean = aggregation["mean"]

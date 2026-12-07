@@ -44,10 +44,14 @@ MASTER_FIELDS = [
 for _replicate in REPLICATES:
     MASTER_FIELDS.extend((f"replicate_{_replicate}_status", f"replicate_{_replicate}_score",
                           f"replicate_{_replicate}_factor_points_json",
+                          f"replicate_{_replicate}_stale_copyright_points",
+                          f"replicate_{_replicate}_dated_style_corroboration_points",
                           f"replicate_{_replicate}_evidence_supported"))
 MASTER_FIELDS.extend((
     "average_score_exact", "score", "average_factor_points_json",
-    "applied_factor_points_json", "applied_replicate", "score_range", "score_aggregation",
+    "applied_factor_points_json", "average_stale_copyright_points",
+    "applied_stale_copyright_points", "average_dated_style_corroboration_points",
+    "applied_dated_style_corroboration_points", "applied_replicate", "score_range", "score_aggregation",
     "disagreement_review_required",
     "provisional_outcome", "final_outcome", "assessment_state",
     "latest_replicate_status", "updated_at", "actions_run_url",
@@ -57,6 +61,12 @@ HIGH_MEDIUM_OMIT_FIELDS = {
     "replicates_required",
     "replicate_1_status", "replicate_2_status", "replicate_3_status",
     "replicate_1_factor_points_json", "replicate_2_factor_points_json", "replicate_3_factor_points_json",
+    "replicate_1_stale_copyright_points", "replicate_2_stale_copyright_points",
+    "replicate_3_stale_copyright_points", "average_stale_copyright_points",
+    "applied_stale_copyright_points",
+    "replicate_1_dated_style_corroboration_points", "replicate_2_dated_style_corroboration_points",
+    "replicate_3_dated_style_corroboration_points", "average_dated_style_corroboration_points",
+    "applied_dated_style_corroboration_points",
     "replicate_1_evidence_supported", "replicate_2_evidence_supported", "replicate_3_evidence_supported",
     "average_score_exact", "applied_factor_points_json", "applied_replicate", "score_range",
     "score_aggregation", "disagreement_review_required",
@@ -181,6 +191,12 @@ def apply_event(repo: Path, event: dict) -> dict:
         row[f"replicate_{index}_status"] = "passed"
         row[f"replicate_{index}_score"] = str(raw_score)
         calibration = review.get("score_calibration") or {}
+        row[f"replicate_{index}_stale_copyright_points"] = str(
+            calibration.get("stale_copyright_points", 0)
+        )
+        row[f"replicate_{index}_dated_style_corroboration_points"] = str(
+            calibration.get("dated_style_corroboration_points", 0)
+        )
         factor_points = {
             factor: (calibration.get("factor_points") or {}).get(factor, {}).get("points", 0)
             for factor in FACTORS
@@ -248,12 +264,38 @@ def apply_event(repo: Path, event: dict) -> dict:
         row["applied_factor_points_json"] = serialize_points(
             {factor: values[0] for factor, values in applied_points.items() if values}
         )
+        copyright_points = [
+            float(row.get(f"replicate_{replicate}_stale_copyright_points") or 0)
+            for replicate in valid_indices
+        ]
+        row["average_stale_copyright_points"] = f"{mean(copyright_points):.2f}"
+        row["applied_stale_copyright_points"] = (
+            row.get(f"replicate_{valid_indices[aggregation['selected_replicate'] - 1]}_stale_copyright_points", "0")
+            if aggregation.get("override_applied") and aggregation.get("selected_replicate")
+            else row["average_stale_copyright_points"]
+        )
+        corroboration_points = [
+            float(row.get(f"replicate_{replicate}_dated_style_corroboration_points") or 0)
+            for replicate in valid_indices
+        ]
+        row["average_dated_style_corroboration_points"] = f"{mean(corroboration_points):.2f}"
+        row["applied_dated_style_corroboration_points"] = (
+            row.get(
+                f"replicate_{valid_indices[aggregation['selected_replicate'] - 1]}_dated_style_corroboration_points",
+                "0",
+            ) if aggregation.get("override_applied") and aggregation.get("selected_replicate")
+            else row["average_dated_style_corroboration_points"]
+        )
     else:
         row["average_score_exact"] = ""
         row["score"] = ""
         row["provisional_outcome"] = "uncertain"
         row["average_factor_points_json"] = "{}"
         row["applied_factor_points_json"] = "{}"
+        row["average_stale_copyright_points"] = ""
+        row["applied_stale_copyright_points"] = ""
+        row["average_dated_style_corroboration_points"] = ""
+        row["applied_dated_style_corroboration_points"] = ""
         row["score_range"] = ""
         row["score_aggregation"] = ""
         row["applied_replicate"] = ""
