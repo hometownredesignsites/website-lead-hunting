@@ -422,9 +422,21 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         if result["status"] != "passed":
             result["replicates_completed"] = len(mixed_review.get("replicate_reviews") or [])
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": result["status"], "nim_status": "completed",
-                   "score": mixed_review.get("visual_opportunity_score"),
-                   "verdict": result["site_outcome"], "nim_fallback_slots": fallback_map}
+        nim_calibration = nim.get("calibration") or {}
+        outcome = {
+            "status": result["status"],
+            "nim_status": "completed",
+            "nim_score": nim.get("score"),
+            "nim_verdict": nim.get("verdict"),
+            "nim_score_before_floors": nim_calibration.get("score_before_floors"),
+            "nim_replicate_scores": [
+                item.get("scoring", {}).get("score") for item in nim.get("replicates", [])
+            ],
+            "final_score": mixed_review.get("visual_opportunity_score"),
+            "final_verdict": result["site_outcome"],
+            "final_scoring_provider": mixed_review.get("final_scoring_provider"),
+            "nim_fallback_slots": fallback_map,
+        }
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
     envelope.update({"status": outcome["status"], "nim_status": outcome["nim_status"],

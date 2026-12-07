@@ -59,6 +59,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         "blank_logo_content_placeholders": sum((r.get("cue_answers") or {}).get("blank_logo_content_placeholders") == "yes" for r in reps),
         "recurring_readability_problem": sum((r.get("cue_answers") or {}).get("recurring_readability_problem") == "yes" for r in reps),
         "low_contrast_text": sum((r.get("cue_answers") or {}).get("low_contrast_text") == "yes" for r in reps),
+        "navigation_usability_failure": sum((r.get("cue_answers") or {}).get("navigation_usability_failure") == "yes" for r in reps),
         "image_text_obstruction": sum((r.get("cue_answers") or {}).get("image_text_obstruction") == "yes" for r in reps),
         "dated_type_spacing": sum(
             (r.get("cue_answers") or {}).get("dated_type_spacing_desktop") == "yes"
@@ -100,6 +101,8 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         low.append("first distinct supporting project gallery appears after substantial content and scroll")
     if counts["severe_mobile_failure"] >= 2:
         high.append("repeated severe mobile responsive failure")
+    if counts["navigation_usability_failure"] >= 2:
+        high.append("repeated visibly broken navigation blocks access to or reading of page sections")
     if (counts["mobile_horizontal_clipping"] >= 2
             and counts["dated_type_spacing"] >= 2
             and counts["multiple_areas_dated"] >= 2):
@@ -127,6 +130,8 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         high.append("harsh neon-on-dark palette combines with navigation overlap or repeated mobile clipping")
     if text_legibility in {"moderate", "severe"} and visual_gaps in {"moderate", "severe"}:
         high.append("material text legibility problems combine with major gaps in the page flow")
+    if text_legibility == "severe":
+        high.append("text is not practically readable in the supplied views")
     if placeholder in {"moderate", "severe"}:
         low.append("large or repeated visually incomplete service-card/content modules")
     if service_card_density == "yes":
@@ -152,6 +157,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         "supplemental_cue_choices": {
             "visual_palette_overload": palette,
             "sticky_navigation_overlap": sticky_overlap,
+            "navigation_usability_failure_replicates": counts["navigation_usability_failure"],
             "text_legibility_severity": text_legibility,
             "visual_gap_severity": visual_gaps,
             "placeholder_severity": placeholder,

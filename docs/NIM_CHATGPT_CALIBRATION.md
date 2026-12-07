@@ -1,0 +1,33 @@
+# NIM and ChatGPT paired calibration
+
+## Goal
+
+Measure how closely NIM agrees with ChatGPT on the same visual evidence, while separately measuring whether NIM's additional screenshot views improve the assessment. Do not tune scoring rules against a candidate and then count that same candidate as independent validation.
+
+## Why a paired run is needed
+
+The normal GitHub review gives ChatGPT four screenshots (desktop/mobile top and mid). NIM uses seven fresh views (those four views plus desktop/mobile lower and a scrolled desktop view). Differences between those scores can come from the model, the screenshots, or both. Compare the models on identical files first; then compare NIM's four-view and seven-view results to measure the added-view effect.
+
+## Evaluation arms
+
+1. **Same-input arm:** Freeze one validated capture set and give the exact same four screenshot files to three ChatGPT sessions and three NIM sessions. Keep the prompt version, factor definitions, and score thresholds fixed. This isolates model and response variation.
+2. **Coverage arm:** Run NIM again on the same candidate with its seven-view capture set. Record changes from its four-view score, cue evidence, and verdict. This measures what the additional views reveal; it is not a direct model-only comparison with ChatGPT.
+3. **Human-label arm:** Compare both arms with a current human label only when the screenshot capture represents the same website version the human reviewed. Exclude rebuilt sites and stale captures. Keep labels and reviewer notes out of the model prompts.
+
+## Report per candidate
+
+Record the capture fingerprint and screenshot hashes; rubric/prompt version; ChatGPT and NIM replicate scores, verdicts, and factor severities; mean and range; NIM floors and triggering evidence; final deployed score/provider; and human label when the capture is current. Report verdict agreement, mean absolute score difference, and factor-level agreement. Keep raw NIM, calibrated NIM, and the ChatGPT-led final aggregate as separate fields.
+
+## Current evidence and next cohort
+
+The saved v9.17 Lead Finder replay reports 8/8 agreement with its stored labels. Two of those candidates (Mike's Discount Mowing and Bramwell & McKay) were later reported rebuilt, so their archived captures are stale for current-site calibration. The six still-current cases in that replay—Greenlawn, Sutton, Brownsburg, Todo Excavation, Outshine, and Mitchell—match the user's latest labels, but they are development cases because their cues were refined using feedback about this cohort. They should not be presented as a blind holdout.
+
+Use Smiley Indianapolis as a high-severity challenge case because the user reviewed it as High and the prior NIM/ChatGPT run diverged sharply. Naturescape Lawn Care can be a paired model comparison, but its ChatGPT Medium result is not a human ground-truth label. Add a fresh, blinded holdout of current websites across Pass, borderline Medium, clear Medium, and High before changing the production rubric. Keep the existing 11-site control unchanged and require it to retain its prior agreement before accepting a calibration change.
+
+### Smiley challenge-case feedback
+
+The reviewer reports that Smiley's navigation glitches while scrolling and makes the site impossible to use, and that black text over dark backgrounds in scrolled sections makes content hard to read. The v9 NIM development rubric now asks explicitly about navigation that is visibly glitched/layered or blocks page sections, and about black/dark text on dark backgrounds in lower and scrolled views. A navigation-usability cue must be identified by at least two of three NIM replicates to apply the High floor. Severe text legibility independently applies the High floor when the text is not practically readable; moderate text issues still need corroborating material evidence. Treat Smiley as a development challenge, not independent holdout evidence, and preserve the user's High override until a fresh NIM run shows the cue evidence and resulting score.
+
+## Interpretation
+
+Do not shift scores to force model agreement. First inspect which visual factors or cues explain a disagreement, check whether the screenshots show the same evidence, and then test any narrowly scoped cue change on the development cohort plus the untouched control and fresh holdout. A high ChatGPT replicate range should be reported separately from NIM disagreement; neither model should silently stand in for human adjudication.

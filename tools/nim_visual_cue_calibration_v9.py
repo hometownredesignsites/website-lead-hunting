@@ -32,7 +32,7 @@ CUE_QUESTIONS = {
     ],
     "readability": [
         ("small_body_text", "Are typical body paragraphs, bullet lists, card descriptions, or labels visibly small enough at the shown viewport size to require close reading?"),
-        ("low_contrast_text", "Is text low contrast (for example, light gray on white or dark text on a similar dark background) in a way that makes reading harder?"),
+        ("low_contrast_text", "Is text low contrast in a way that makes reading harder, including black or very dark text over dark page backgrounds in scrolled/lower sections? Inspect desktop_scroll, desktop_lower, and mobile_lower as well as the top views; cite each affected section."),
         ("dense_paragraphs", "Are there long unbroken paragraphs or repeated dense blocks of copy, bullets, or cards that make scanning difficult, even when the content is broken into sections?"),
         ("recurring_readability_problem", "Across the supplied views, do small, low-contrast, or dense text problems recur in at least two distinct prominent sections and materially slow reading or scanning? Cite both sections; a long page alone is not enough."),
     ],
@@ -40,6 +40,7 @@ CUE_QUESTIONS = {
         ("mobile_horizontal_clipping", "Is content clipped at left/right edges on mobile?"),
         ("small_tap_targets", "Are buttons/links too small to tap comfortably on mobile?"),
         ("horizontal_scroll_needed", "Does the page require horizontal scrolling on mobile?"),
+        ("navigation_usability_failure", "Across desktop_scroll, desktop_mid/lower, and mobile views, is the navigation visibly glitched or layered so users cannot reliably reach or read page sections? Count clear overlap with page content, duplicated/garbled controls, clipped labels, or a menu/header obscuring the section being viewed. A normal sticky header or one minor alignment issue is no. Cite the affected view and the navigation/content it blocks."),
         ("severe_mobile_failure", "Across the supplied mobile views, are important elements repeatedly unusable because the hero headline is cut off AND the primary action is mostly outside the viewport, or because major content is squeezed into a narrow strip? Cite both affected elements and views. One clipped navigation label, a headline that remains readable, or a partly visible button alone is not severe."),
     ],
     "hero_imagery": [
@@ -121,7 +122,7 @@ def make_cue_prompt(business: str, website: str, page_flow_context: str) -> str:
     )
     prompt = prompt.replace(
         "Visual decision rules: a project/gallery heading followed by a mostly empty image area is one minor issue that can support low Medium (50), never High alone. Dense hero copy plus a separate inquiry form/callout panel layered over the same photo can support High (75) when both cover substantial image area; a short headline and button alone do not count. Apply these rules across every site.",
-        "Visual decision rules: count only concrete visible issues that affect reading, scanning, trust, or normal mobile use. Repeated major blank placeholders and recurring readability problems are material; ordinary whitespace is not. Severe mobile responsive failure may independently support High when a hero headline and primary action are both unusable across mobile views. Dense hero copy plus a separate inquiry form with visible fields over the same photo can support High; ordinary headline copy and CTA buttons do not count. Do not treat routine shadows, rounded cards, or large headlines as dated by themselves. Apply the same standards to every site.",
+        "Visual decision rules: count only concrete visible issues that affect reading, scanning, trust, or normal mobile use. Repeated major blank placeholders and recurring readability problems are material; ordinary whitespace is not. Repeated visibly broken navigation that blocks access to or reading of page sections can independently support High when at least two of three replicates identify it. Severe text legibility can independently support High when text is not practically readable in the supplied views. Severe mobile responsive failure may independently support High when a hero headline and primary action are both unusable across mobile views. Dense hero copy plus a separate inquiry form with visible fields over the same photo can support High; ordinary headline copy and CTA buttons do not count. Do not treat routine shadows, rounded cards, or large headlines as dated by themselves. Apply the same standards to every site.",
     )
     prompt = prompt.replace(
         "in mobile_top or mobile_mid. Vertical continuation below the screenshot does not count.",
