@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.19"
+RESULT_PROTOCOL = "visual-only-v9.20"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -60,6 +60,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         "recurring_readability_problem": sum((r.get("cue_answers") or {}).get("recurring_readability_problem") == "yes" for r in reps),
         "low_contrast_text": sum((r.get("cue_answers") or {}).get("low_contrast_text") == "yes" for r in reps),
         "navigation_usability_failure": sum((r.get("cue_answers") or {}).get("navigation_usability_failure") == "yes" for r in reps),
+        "scroll_navigation_glitch": sum((r.get("cue_answers") or {}).get("scroll_navigation_glitch") == "yes" for r in reps),
         "image_text_obstruction": sum((r.get("cue_answers") or {}).get("image_text_obstruction") == "yes" for r in reps),
         "dated_type_spacing": sum(
             (r.get("cue_answers") or {}).get("dated_type_spacing_desktop") == "yes"
@@ -108,7 +109,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         low.append("first distinct supporting project gallery appears after substantial content and scroll")
     if counts["severe_mobile_failure"] >= 2:
         high.append("repeated severe mobile responsive failure")
-    if counts["navigation_usability_failure"] >= 2:
+    if counts["navigation_usability_failure"] >= 2 or counts["scroll_navigation_glitch"] >= 2:
         high.append("repeated visibly broken navigation blocks access to or reading of page sections")
     if (counts["mobile_horizontal_clipping"] >= 2
             and counts["dated_type_spacing"] >= 2
@@ -122,23 +123,34 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         high.append("text or UI substantially obscures important imagery in multiple views")
     palette = supplemental_choice("visual_palette_overload")
     sticky_overlap = supplemental_choice("sticky_navigation_overlap")
+    sticky_evidence = str((supplemental.get("sticky_navigation_overlap") or {}).get("evidence") or "")
+    sticky_sequence_frames = [f"{viewport}_scroll_{index}"
+                              for viewport in ("desktop", "mobile") for index in range(1, 5)
+                              if f"{viewport}_scroll_{index}" in sticky_evidence]
+    sticky_overlap_supported = sticky_overlap == "yes" and len(set(sticky_sequence_frames)) >= 2
     scroll_capture = manifest.get("desktop_scroll_capture") or {}
     sticky_overlap_count = int(scroll_capture.get("sticky_content_overlap_count") or 0)
     sticky_overlap_measured = sticky_overlap_count >= 2
     text_legibility = supplemental_choice("text_legibility_severity")
+    text_legibility_evidence = str((supplemental.get("text_legibility_severity") or {}).get("evidence") or "")
+    text_detail_views = [view for view in ("desktop_bottom_text_detail", "mobile_bottom_text_detail")
+                         if view in text_legibility_evidence]
+    repeated_detail_legibility = text_legibility in {"moderate", "severe"} and len(text_detail_views) == 2
     visual_gaps = supplemental_choice("visual_gap_severity")
     placeholder = supplemental_choice("placeholder_severity")
     service_card_density = supplemental_choice("service_card_density")
     dated_service_icon_grid = supplemental_choice("dated_service_icon_grid")
-    if sticky_overlap == "yes":
+    if sticky_overlap_supported:
         high.append("scrolled screenshots show fixed or sticky navigation covering page content")
-    if palette == "yes" and (sticky_overlap == "yes" or sticky_overlap_measured
+    if palette == "yes" and (sticky_overlap_supported or sticky_overlap_measured
                               or counts["mobile_horizontal_clipping"] >= 2):
         high.append("harsh neon-on-dark palette combines with navigation overlap or repeated mobile clipping")
     if text_legibility in {"moderate", "severe"} and visual_gaps in {"moderate", "severe"}:
         high.append("material text legibility problems combine with major gaps in the page flow")
     if text_legibility == "severe":
         high.append("text is not practically readable in the supplied views")
+    elif repeated_detail_legibility:
+        low.append("corroborated dark-text legibility issue in desktop and mobile bottom details")
     if placeholder in {"moderate", "severe"}:
         low.append("large or repeated visually incomplete service-card/content modules")
     if service_card_density == "yes":
@@ -150,7 +162,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.19",
+        "version": "visual-only-v9.20",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
         "hero_media_status_for_page_flow": hero_media_status,
@@ -168,8 +180,13 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
             "mobile_overflow_floor_qualified": supplemental_mobile_clipping,
             "visual_palette_overload": palette,
             "sticky_navigation_overlap": sticky_overlap,
+            "sticky_navigation_sequence_frames_cited": sticky_sequence_frames,
+            "sticky_navigation_overlap_qualified": sticky_overlap_supported,
             "navigation_usability_failure_replicates": counts["navigation_usability_failure"],
+            "scroll_navigation_glitch_replicates": counts["scroll_navigation_glitch"],
             "text_legibility_severity": text_legibility,
+            "text_legibility_detail_views_cited": text_detail_views,
+            "repeated_detail_legibility_qualified": repeated_detail_legibility,
             "visual_gap_severity": visual_gaps,
             "placeholder_severity": placeholder,
             "service_card_density": service_card_density,

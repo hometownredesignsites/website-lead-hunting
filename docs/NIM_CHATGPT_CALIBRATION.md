@@ -36,6 +36,10 @@ The first run with the shared ChatGPT major-cue checklist (workflow run #4774058
 
 The v9.19 validation rerun (workflow run #47744256247) confirmed the correction: primary NIM remained 0/0/0, the supplemental pass answered mobile_overflow=yes with evidence in mobile_top and mobile_mid, and the applied calibrated score became 50/Medium. The result retains the raw score and records the floor reason, cited views, and qualifying evidence separately. This fixes the false Pass caused by dropping contradictory supplemental evidence; it does not claim to fix the unresolved navigation-scroll glitch or dark-text legibility findings. The preserved human label remains High.
 
+### v9.20 targeted evidence capture
+
+NIM now receives eight ordered scroll-sequence screenshots (four each for desktop and mobile), captured after successive wheel events, plus 2x enlarged bottom-detail crops. The navigation cues require a visible state change or blocked content across at least two named sequence frames; two of three primary NIM replicates must identify the issue to apply the High floor. The low-contrast cues explicitly inspect the text against the pixels immediately behind it, and the supplemental pass can apply the existing Medium floor only when it rates legibility moderate/severe and cites both desktop and mobile detail crops. Raw NIM replicate scores remain separate from calibrated scores. These changes target the Smiley failure mode and must be evaluated on the fresh rerun before treating either cue as calibrated.
+
 ### Shared major-cue checklist for ChatGPT and NIM
 
 ChatGPT receives only four screenshots (desktop/mobile top and mid), so its checklist must be judged strictly from those views. NIM may use its additional lower/bottom views, but both prompts should use the same cue meanings:

@@ -108,6 +108,12 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
                         if cue_answers[cue_id] == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
     if missing_evidence:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
+    evidence_required_ids = ("low_contrast_text", "bottom_dark_text_legibility",
+                             "navigation_usability_failure", "scroll_navigation_glitch")
+    missing_evidence = [cue_id for cue_id in evidence_required_ids
+                        if cue_answers.get(cue_id) == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
+    if missing_evidence:
+        raise ValueError("NVIDIA NIM omitted evidence for major usability cues: " + ", ".join(missing_evidence))
     justification = str(parsed.get("design_freshness_justification") or "").strip()
     factor_severities, desktop_severity, mobile_severity = cue_factor_severities(cue_answers)
     desktop_ids = [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_desktop"]]
@@ -255,13 +261,13 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         "region occupying more than half the remaining mid screenshot. Cite heading and view.\n"
         "visual_gap_severity: none|minor|moderate|severe for repeated unusually large empty intervals between page sections "
         "that visibly disrupt the content flow; normal spacing is none. Severe means multiple large gaps make the page feel broken or difficult to follow.\n"
-        "text_legibility_severity: none|minor|moderate|severe for visible small, low-contrast, or densely packed text, including black/dark text over dark page backgrounds in scrolled/lower/bottom sections; inspect desktop_bottom and mobile_bottom, and severe means the text is not practically readable at the shown viewport. Cite the view, affected text, and background.\n"
+        "text_legibility_severity: none|minor|moderate|severe for visible small, low-contrast, or densely packed text. Inspect desktop_bottom_text_detail and mobile_bottom_text_detail at enlarged size before choosing none. Judge each letter against the background directly behind it: black/dark text crossing a dark navy/black illustration remains low contrast even when adjacent sky/background is light. Cite exact text, view, and background; if present on both detail crops, cite both names. Severe means not practically readable.\n"
         "mobile_compression_severity: none|minor|moderate|severe when mobile content is squeezed into a narrow strip or important content "
         "is clipped/crowded; severe means the layout materially prevents reading or use. Do not use document-width measurements. Cite visible evidence.\n"
         "placeholder_severity: none|minor|moderate|severe for visible blank logos, image placeholders, or empty service cards in any supplied view that interrupt "
         "the composition; include service cards with conspicuously large blank areas or sparse content that feel incomplete, but do not count ordinary whitespace or well-filled cards. Severe means pervasive placeholders dominate multiple sections. Cite evidence.\n"
         "visual_palette_overload: yes|no|unclear. Look across desktop_mid, desktop_lower, mobile_mid, mobile_lower, and desktop_scroll. Is near-black used as the background for most of the visible page, with fluorescent/neon lime used repeatedly for large bands, card panels, outlines, and major buttons? Say yes when black and electric lime form the dominant repeated pairing, not only one small accent. Cite the large background/green regions and buttons.\n"
-        "sticky_navigation_overlap: yes|no|unclear. Inspect desktop_scroll first: compare the fixed/sticky header's bottom edge with page text at the top of the scrolled viewport. Answer yes if any heading or body text is visibly behind or crossed by the header/divider, even if partly readable. A header that ends above the next content is no. Cite the view and intersected text.\n"
+        "sticky_navigation_overlap: yes|no|unclear. Inspect desktop_scroll_1..4 and mobile_scroll_1..4 in order, then desktop_scroll. Compare navigation position and visible links between successive frames. Answer yes if the nav jumps, duplicates, disappears, clips key links, or crosses/blocks content during the staged scroll. A stable sticky header that ends above the next content is no. Cite at least two sequential frames and the visible change.\n"
         "service_card_density: yes|no|unclear. Inspect repeated service/benefit cards as a group. Say yes when at least three adjacent cards each use a decorative illustration about half the card's width and one-quarter of its height above centered text/buttons, and the repeated oversized art plus large surrounding gaps makes the whole row feel bulky or incomplete. This can be yes even when each card has several lines of copy and a button. Say no for compact icons, photo cards, or normally proportioned content. Cite the grid and view.\n"
         "dated_service_icon_grid: yes|no|unclear. Do three or more service/feature cards repeat large illustrative 3D or emoji-like icons with centered text and buttons, making the grid feel template-like or dated? Answer yes only if the oversized generic illustrations dominate the cards; do not count compact flat icons or polished photography cards. Cite the card grid and views.\n"
         "Return one JSON object only, with this exact shape and no additional prose: "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture a uniform scrolled desktop viewport for sticky-header assessment."""
+"""Capture staged desktop/mobile scroll views and navigation geometry for NIM."""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,8 @@ except ImportError:
     from lead_hunt import host_of, public_host
 
 
-WIDTH, HEIGHT = 1240, 690
+VIEWPORTS = {"desktop": (1240, 690), "mobile": (390, 844)}
+SCROLL_STEPS = 8
 
 
 def candidate_url(candidate: dict) -> str:
@@ -33,12 +34,10 @@ def candidate_url(candidate: dict) -> str:
     return url
 
 
-async def capture(browser, folder: Path) -> dict:
-    candidate = json.loads((folder / "candidate.json").read_text(encoding="utf-8"))
-    url = candidate_url(candidate)
-    page = await browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
-    public_cache: dict[str, bool] = {}
-
+async def inspect_scroll_sequence(browser, url: str, viewport: str,
+                                  folder: Path, public_cache: dict[str, bool]) -> dict:
+    width, height = VIEWPORTS[viewport]
+    page = await browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
     async def guard(route):
         try:
             parts = urlsplit(route.request.url)
@@ -69,111 +68,129 @@ async def capture(browser, folder: Path) -> dict:
             await page.evaluate("() => document.fonts.ready.then(() => true)")
         except Exception:
             pass
-        await page.evaluate("() => window.scrollTo({top: 3.15 * window.innerHeight, behavior: 'instant'})")
-        await page.wait_for_timeout(700)
-        position = await page.evaluate("""() => {
-            const root = document.scrollingElement || document.documentElement;
-            const navElements = [...document.querySelectorAll('header, nav, [role=navigation]')]
-                .filter(el => {
-                    const s = getComputedStyle(el);
+
+        frames = []
+        snapshots = []
+        await page.mouse.move(width // 2, height // 2)
+        wheel_px = 360 if viewport == "mobile" else 450
+        for step in range(1, SCROLL_STEPS + 1):
+            await page.mouse.wheel(0, wheel_px)
+            await page.wait_for_timeout(180)
+            snapshot = await page.evaluate("""() => {
+                const root = document.scrollingElement || document.documentElement;
+                const all = [...document.querySelectorAll('body *')];
+                const navCandidates = all.filter(el => {
+                    const s = getComputedStyle(el), r = el.getBoundingClientRect();
+                    const links = el.querySelectorAll('a,button,[role=link],[role=button]');
+                    return (s.position === 'fixed' || s.position === 'sticky') &&
+                        r.height >= 24 && r.height <= 260 && r.width >= 100 && links.length > 0;
+                }).sort((a,b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
+                const chosen = [];
+                const seen = new Set();
+                for (const el of navCandidates) {
                     const r = el.getBoundingClientRect();
-                    return (s.position === 'fixed' || s.position === 'sticky') && r.height > 0;
-                });
-            const nav = navElements.map(el => {
-                    const r = el.getBoundingClientRect();
-                    return {tag: el.tagName.toLowerCase(), id: el.id || '',
-                        top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height)};
-                });
-            const occluders = navElements.map((el, index) => ({el, ...nav[index]}))
-                .filter(item => item.top <= 0 && item.bottom > 0);
-            const overlapItems = [];
-            for (const item of occluders) {
-                const startY = Math.max(8, item.top + 20), endY = Math.min(innerHeight - 8, item.bottom);
-                for (let y = startY; y < endY && overlapItems.length < 30; y += 18) {
-                    for (const x of [innerWidth * .25, innerWidth * .5, innerWidth * .75]) {
-                        const stack = document.elementsFromPoint(Math.round(x), Math.round(y));
-                        const headerIndex = stack.findIndex(el => item.el === el || item.el.contains(el));
-                        if (headerIndex < 0) continue;
-                        const content = stack.slice(headerIndex + 1).find(el => {
-                            if (item.el.contains(el) || ['HTML', 'BODY'].includes(el.tagName)) return false;
-                            const s = getComputedStyle(el), r = el.getBoundingClientRect();
-                            if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity || 1) <= .05 ||
-                                r.width < 2 || r.height < 2) return false;
-                            const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
-                            const media = ['IMG', 'VIDEO', 'SVG', 'CANVAS'].includes(el.tagName);
-                            return media || (text.length >= 3 && text.length <= 240);
-                        });
-                        if (content) {
-                            const text = (content.innerText || content.getAttribute('alt') || content.textContent || '')
-                                .trim().replace(/\\s+/g, ' ');
-                            overlapItems.push({tag: content.tagName.toLowerCase(), text: text.slice(0, 100),
-                                point: {x: Math.round(x), y}});
-                        }
-                    }
+                    const key = [Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)].join(':');
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    const labels = [...el.querySelectorAll('a,button,[role=link],[role=button]')]
+                        .map(link => {
+                            const lr = link.getBoundingClientRect();
+                            const label = (link.innerText || link.getAttribute('aria-label') || '').trim().replace(/\\s+/g,' ');
+                            return label ? {label:label.slice(0,70), left:Math.round(lr.left), right:Math.round(lr.right),
+                                visible:lr.width>0 && lr.height>0 && getComputedStyle(link).visibility!=='hidden',
+                                clipped:lr.width>0 && lr.height>0 && (lr.left < -2 || lr.right > innerWidth+2)} : null;
+                        }).filter(Boolean).slice(0,20);
+                    chosen.push({tag:el.tagName.toLowerCase(),id:el.id||'',className:String(el.className||'').slice(0,100),
+                        top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),
+                        width:Math.round(r.width),height:Math.round(r.height),labels});
+                    if (chosen.length >= 6) break;
                 }
-            }
-            return {scrollTop: Math.round(window.scrollY || root.scrollTop),
-                scrollHeight: root.scrollHeight, viewportHeight: root.clientHeight, stickyElements: nav,
-                stickyContentOverlaps: overlapItems.slice(0, 30)};
-        }""")
-        path = folder / "desktop_scroll.jpg"
-        await page.screenshot(path=str(path), type="jpeg", quality=92, full_page=False,
-                              animations="disabled", timeout=45000)
-        with Image.open(path) as image:
-            if image.size != (WIDTH, HEIGHT):
-                raise RuntimeError(f"Unexpected scrolled screenshot dimensions: {image.size}")
-            image.verify()
-        manifest_path = folder / "input-manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"images": []}
-        images = manifest.setdefault("images", [])
-        images[:] = [item for item in images if item.get("view") != "desktop_scroll"]
-        images.append({"view": "desktop_scroll", "viewport": "desktop_scroll",
-                       "source_dimensions": {"width": WIDTH, "height": HEIGHT},
-                       "source_top_px": position["scrollTop"],
-                       "scrollable_height_px": max(0, position["scrollHeight"] - position["viewportHeight"]),
-                       "crop": "fresh 1240x690 desktop viewport after a two-screen scroll",
-                       "path": path.name, "http_status": response.status,
-                       "sticky_elements": position["stickyElements"]})
-        manifest["desktop_scroll_capture"] = {"method": "window scroll by 3.15 viewport heights",
-                                               "scroll_position_px": position["scrollTop"],
-                                               "sticky_elements": position["stickyElements"],
-                                               "sticky_content_overlaps": position["stickyContentOverlaps"],
-                                               "sticky_content_overlap_count": len(position["stickyContentOverlaps"])}
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return {"candidate_id": folder.name, "status": "captured", "http_status": response.status,
-                "final_url": page.url, "screenshot": path.name, "scroll_position_px": position["scrollTop"],
-                "sticky_elements": position["stickyElements"]}
+                return {scrollTop:Math.round(window.scrollY||root.scrollTop),
+                    scrollHeight:root.scrollHeight,viewportHeight:root.clientHeight,
+                    documentWidth:root.scrollWidth,viewportWidth:root.clientWidth,
+                    navCandidates:chosen};
+            }""")
+            snapshots.append({"wheel_step":step, **snapshot})
+            if step in {2, 4, 6, 8}:
+                view_index = step // 2
+                name = f"{viewport}_scroll_{view_index}"
+                path = folder / f"{name}.jpg"
+                await page.screenshot(path=str(path), type="jpeg", quality=92, full_page=False,
+                                      animations="disabled", timeout=45000)
+                with Image.open(path) as image:
+                    if image.size != (width, height):
+                        raise RuntimeError(f"Unexpected {name} dimensions: {image.size}")
+                    image.verify()
+                frames.append({"view":name,"viewport":viewport,"path":path.name,
+                               "source_top_px":snapshot["scrollTop"],
+                               "source_dimensions":{"width":width,"height":height},
+                               "scrollable_height_px":max(0,snapshot["scrollHeight"]-snapshot["viewportHeight"]),
+                               "crop":"fresh viewport captured during staged wheel scrolling"})
+        return {"viewport":viewport,"http_status":response.status,"final_url":page.url,
+                "wheel_step_px":wheel_px,"frames":frames,"steps":snapshots}
     finally:
         await page.close()
 
 
+async def capture(browser, folder: Path) -> dict:
+    candidate = json.loads((folder / "candidate.json").read_text(encoding="utf-8"))
+    url = candidate_url(candidate)
+    public_cache: dict[str, bool] = {}
+    sequences = []
+    for viewport in ("desktop", "mobile"):
+        sequences.append(await inspect_scroll_sequence(browser,url,viewport,folder,public_cache))
+
+    manifest_path = folder / "input-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"images":[]}
+    images = manifest.setdefault("images",[])
+    images[:] = [item for item in images if not str(item.get("view","")).startswith(("desktop_scroll_","mobile_scroll_","desktop_scroll"))]
+    for sequence in sequences:
+        images.extend(sequence["frames"])
+    desktop_frames = next(item for item in sequences if item["viewport"]=="desktop")["frames"]
+    deep_frame = desktop_frames[-1]
+    deep_path = folder / deep_frame["path"]
+    legacy_path = folder / "desktop_scroll.jpg"
+    legacy_path.write_bytes(deep_path.read_bytes())
+    images.append({**deep_frame,"view":"desktop_scroll","viewport":"desktop_scroll","path":legacy_path.name,
+                   "crop":"legacy alias for final staged desktop scroll view"})
+    desktop_sequence = next(item for item in sequences if item["viewport"]=="desktop")
+    manifest["scroll_sequence"] = sequences
+    final_snapshot = desktop_sequence["steps"][-1]
+    clipped_label_count = sum(label["clipped"] for item in desktop_sequence["steps"]
+                              for nav in item["navCandidates"] for label in nav["labels"] if label["visible"])
+    manifest["desktop_scroll_capture"] = {
+        "method":"eight wheel events with screenshots after steps 2, 4, 6, and 8",
+        "scroll_position_px":final_snapshot["scrollTop"],
+        "sticky_elements":final_snapshot["navCandidates"],
+        "sticky_content_overlaps":[],"sticky_content_overlap_count":0,
+        "staged_navigation_samples":len(desktop_sequence["steps"]),
+        "clipped_navigation_labels_across_steps":clipped_label_count,
+    }
+    manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    return {"candidate_id":folder.name,"status":"captured","viewports":sequences}
+
+
 async def main_async(input_dir: Path) -> list[dict]:
     from playwright.async_api import async_playwright
-
-    executable_path = os.environ.get("WEBSITE_CAPTURE_CHROMIUM_EXECUTABLE") or None
-    headless = os.environ.get("WEBSITE_CAPTURE_HEADLESS", "false").strip().lower() == "true"
+    executable_path=os.environ.get("WEBSITE_CAPTURE_CHROMIUM_EXECUTABLE") or None
+    headless=os.environ.get("WEBSITE_CAPTURE_HEADLESS","false").strip().lower()=="true"
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=headless, executable_path=executable_path)
+        browser=await playwright.chromium.launch(headless=headless,executable_path=executable_path)
         try:
-            results = []
-            for folder in sorted(path for path in input_dir.iterdir()
-                                 if path.is_dir() and (path / "candidate.json").is_file()):
-                result = await capture(browser, folder)
-                results.append(result)
-                print(json.dumps(result, ensure_ascii=False), flush=True)
+            results=[]
+            for folder in sorted(path for path in input_dir.iterdir() if path.is_dir() and (path/"candidate.json").is_file()):
+                result=await capture(browser,folder);results.append(result)
+                print(json.dumps(result,ensure_ascii=False),flush=True)
             return results
         finally:
             await browser.close()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-dir", type=Path, required=True)
-    args = parser.parse_args()
-    results = asyncio.run(main_async(args.input_dir.resolve()))
-    print(json.dumps({"captured": len(results)}, ensure_ascii=False))
-    return 0
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--input-dir",type=Path,required=True)
+    args=parser.parse_args();results=asyncio.run(main_async(args.input_dir.resolve()))
+    print(json.dumps({"captured":len(results)},ensure_ascii=False));return 0
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     raise SystemExit(main())
