@@ -196,6 +196,7 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
     target = screenshots_dir / "desktop_scroll.jpg"
     shutil.copyfile(scroll_image, target)
     probe_manifest = json.loads((probe_candidate_dir / "input-manifest.json").read_text(encoding="utf-8"))
+    staged_sequences = {"desktop": [], "mobile": []}
     for item in probe_manifest.get("images", []):
         view = str(item.get("view") or "")
         if view.startswith(("desktop_scroll_", "mobile_scroll_")):
@@ -204,9 +205,39 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                 raise FileNotFoundError(f"NIM staged-scroll screenshot is missing: {view}")
             staged_target = screenshots_dir / f"{view}.jpg"
             shutil.copyfile(source, staged_target)
-            images.append({**item, "path": str(staged_target)})
+            staged_sequences[str(item.get("viewport"))].append({**item, "path": str(staged_target)})
         elif view == "desktop_scroll":
             images.append({**item, "path": str(target)})
+
+    # Nemotron rejects oversized image batches. Preserve every source frame in
+    # the artifact, but present each four-frame trajectory as one labeled sheet.
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        sequence_label_font = ImageFont.truetype("DejaVuSans.ttf", 28)
+    except OSError:
+        sequence_label_font = ImageFont.load_default()
+    for viewport in ("desktop", "mobile"):
+        frames = sorted(staged_sequences[viewport], key=lambda item: item["view"])
+        if len(frames) != 4:
+            raise RuntimeError(f"NIM {viewport} scroll sequence has {len(frames)} frames; expected four.")
+        with Image.open(frames[0]["path"]) as first:
+            frame_width, frame_height = first.size
+        label_height = 52
+        sheet = Image.new("RGB", (frame_width * 2, (frame_height + label_height) * 2), "#16202a")
+        draw = ImageDraw.Draw(sheet)
+        for index, frame in enumerate(frames):
+            col, row = index % 2, index // 2
+            x, y = col * frame_width, row * (frame_height + label_height)
+            draw.rectangle((x, y, x + frame_width, y + label_height), fill="#16202a")
+            draw.text((x + 12, y + 8), frame["view"], fill="white", font=sequence_label_font)
+            with Image.open(frame["path"]) as image:
+                sheet.paste(image.convert("RGB"), (x, y + label_height))
+        sheet_name = f"{viewport}_scroll_sequence"
+        sheet_path = screenshots_dir / f"{sheet_name}.jpg"
+        sheet.save(sheet_path, format="JPEG", quality=92, optimize=True)
+        images.append({"viewport": viewport, "view": sheet_name, "path": str(sheet_path),
+                       "source_dimensions": {"width": sheet.width, "height": sheet.height},
+                       "crop": "2x2 contact sheet of the four ordered staged wheel-scroll frames"})
 
     # Enlarge the bottom half of each bottom capture so low-contrast text and
     # color clashes remain legible at NIM's image-token resolution.
@@ -411,9 +442,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         nim_visual_review.SCREEN_NAMES = (
             "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",
             "mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom",
-            "desktop_scroll_1", "desktop_scroll_2", "desktop_scroll_3", "desktop_scroll_4",
-            "mobile_scroll_1", "mobile_scroll_2", "mobile_scroll_3", "mobile_scroll_4",
-            "desktop_bottom_text_detail", "mobile_bottom_text_detail", "desktop_scroll",
+            "desktop_scroll_sequence", "mobile_scroll_sequence",
+            "desktop_bottom_text_detail", "mobile_bottom_text_detail",
         )
         nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
@@ -423,9 +453,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         nim["views_used"] = [
             "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",
             "mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom",
-            "desktop_scroll_1", "desktop_scroll_2", "desktop_scroll_3", "desktop_scroll_4",
-            "mobile_scroll_1", "mobile_scroll_2", "mobile_scroll_3", "mobile_scroll_4",
-            "desktop_bottom_text_detail", "mobile_bottom_text_detail", "desktop_scroll",
+            "desktop_scroll_sequence", "mobile_scroll_sequence",
+            "desktop_bottom_text_detail", "mobile_bottom_text_detail",
         ]
         (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         replicate_dir = review_dir / "nim-replicates"
