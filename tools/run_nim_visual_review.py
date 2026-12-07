@@ -86,19 +86,37 @@ def should_skip_nim(result: dict, chatgpt_slots: dict[int, dict], enabled: bool)
     )
 
 
-def nim_replicate_review(candidate_id: str, item: dict) -> dict:
+def nim_replicate_review(candidate_id: str, item: dict,
+                         minimum_score: int | None = None,
+                         minimum_score_reason: str | None = None) -> dict:
     scoring = item["scoring"]
+    raw_score = int(scoring["score"])
+    raw_verdict = str(scoring["verdict"])
+    score = max(raw_score, minimum_score) if minimum_score is not None else raw_score
+    verdict = "high" if score >= 75 else "medium" if score >= 50 else "pass"
+    floor_applied = score > raw_score
+    score_calibration = {"factor_points": {
+        key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
+    }}
+    if minimum_score is not None:
+        score_calibration["nim_fallback_consistency_floor"] = {
+            "applied": floor_applied,
+            "score": minimum_score,
+            "raw_nim_score": raw_score,
+            "reason": minimum_score_reason,
+            "source": "at least one valid ChatGPT replicate is High while ChatGPT slots are missing",
+        }
     return {
         "candidate_id": candidate_id,
         "provider": "NIM",
-        "visual_opportunity_score": scoring["score"],
-        "visual_verdict": scoring["verdict"],
-        "site_outcome": scoring["verdict"],
+        "visual_opportunity_score": score,
+        "visual_verdict": verdict,
+        "site_outcome": verdict,
+        "raw_nim_score": raw_score,
+        "raw_nim_verdict": raw_verdict,
         "scorecard_validation_status": "valid",
         "factor_assessments": scoring.get("factors") or {},
-        "score_calibration": {"factor_points": {
-            key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
-        }},
+        "score_calibration": score_calibration,
         "nim_answers": item.get("answers"),
         "nim_usage": item.get("usage"),
     }
@@ -197,6 +215,15 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
     fallback_map = []
     selected = {}
     next_nim = iter(nim_items)
+    chatgpt_high_present = any(
+        item.get("visual_verdict", item.get("site_outcome")) == "high"
+        for item in chatgpt_slots.values()
+    )
+    fallback_minimum_score = 50 if chatgpt_high_present else None
+    fallback_minimum_reason = (
+        "Avoid a High/Pass conflict when NIM replaces a missing ChatGPT replicate."
+        if chatgpt_high_present else None
+    )
     for slot in range(1, 4):
         if slot in chatgpt_slots:
             selected[slot] = chatgpt_slots[slot]
@@ -204,8 +231,16 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
         item = next(next_nim, None)
         if item is None:
             continue
-        selected[slot] = {**nim_replicate_review(candidate_id, item), "replicate": slot}
-        fallback_map.append({"slot": slot, "provider": "NIM", "nim_replicate": item.get("replicate")})
+        selected[slot] = {
+            **nim_replicate_review(candidate_id, item, fallback_minimum_score,
+                                   fallback_minimum_reason),
+            "replicate": slot,
+        }
+        fallback_map.append({
+            "slot": slot, "provider": "NIM", "nim_replicate": item.get("replicate"),
+            "minimum_score": fallback_minimum_score,
+            "minimum_score_reason": fallback_minimum_reason,
+        })
 
     attempt_root = review_dir / "effective-replicates"
     for slot in range(1, 4):

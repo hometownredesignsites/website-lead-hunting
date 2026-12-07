@@ -18,6 +18,10 @@ The normal GitHub review gives ChatGPT four screenshots (desktop/mobile top and 
 
 Record the capture fingerprint and screenshot hashes; rubric/prompt version; ChatGPT and NIM replicate scores, verdicts, and factor severities; mean and range; NIM floors and triggering evidence; final deployed score/provider; and human label when the capture is current. Report verdict agreement, mean absolute score difference, and factor-level agreement. Keep raw NIM, calibrated NIM, and the ChatGPT-led final aggregate as separate fields.
 
+## Missing ChatGPT replicates
+
+Skip NIM only when all three required ChatGPT replicates are valid and High. If a ChatGPT slot is missing and at least one valid ChatGPT replicate is High, any NIM replicate used to fill a missing slot has an effective minimum score of 50/Medium. Preserve and report the raw NIM score separately; the Medium floor applies only to the effective fallback replicate so a High ChatGPT replicate is not paired with a Pass NIM fallback.
+
 ## Current evidence and next cohort
 
 The saved v9.17 Lead Finder replay reports 8/8 agreement with its stored labels. Two of those candidates (Mike's Discount Mowing and Bramwell & McKay) were later reported rebuilt, so their archived captures are stale for current-site calibration. The six still-current cases in that replay—Greenlawn, Sutton, Brownsburg, Todo Excavation, Outshine, and Mitchell—match the user's latest labels, but they are development cases because their cues were refined using feedback about this cohort. They should not be presented as a blind holdout.
