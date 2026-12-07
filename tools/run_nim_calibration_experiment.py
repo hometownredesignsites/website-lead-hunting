@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.18"
+RESULT_PROTOCOL = "visual-only-v9.19"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -87,13 +87,20 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
     low, high = [], []
     supplemental = result.get("supplemental_calibration_cues") or {}
     supplemental_choice = lambda key: str((supplemental.get(key) or {}).get("choice") or "").casefold()
+    overflow_cue = supplemental.get("mobile_overflow") or {}
+    overflow_evidence = str(overflow_cue.get("evidence") or "")
+    overflow_views = [view for view in ("mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom")
+                      if view in overflow_evidence]
+    supplemental_mobile_clipping = (
+        supplemental_choice("mobile_overflow") == "yes" and len(overflow_views) >= 2
+    )
     if counts["large_blank_section_gap"] >= 2:
         low.append("repeated empty project/gallery section following its heading")
     if counts["large_blank_placeholder_module"] >= 2:
         low.append("repeated large blank media/content placeholder modules")
     if counts["recurring_readability_problem"] >= 2:
         low.append("repeated material readability or scan-density problems")
-    if counts["mobile_horizontal_clipping"] >= 2:
+    if counts["mobile_horizontal_clipping"] >= 2 or supplemental_mobile_clipping:
         low.append("repeated key content clipped at mobile viewport edges")
     if counts["low_contrast_text"] >= 2:
         low.append("repeated low-contrast text that makes reading harder")
@@ -143,7 +150,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.18",
+        "version": "visual-only-v9.19",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
         "hero_media_status_for_page_flow": hero_media_status,
@@ -155,6 +162,10 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         "applied_low_medium_floors": low,
         "applied_high_floors": high,
         "supplemental_cue_choices": {
+            "mobile_overflow": supplemental_choice("mobile_overflow"),
+            "mobile_overflow_evidence": overflow_evidence,
+            "mobile_overflow_views_cited": overflow_views,
+            "mobile_overflow_floor_qualified": supplemental_mobile_clipping,
             "visual_palette_overload": palette,
             "sticky_navigation_overlap": sticky_overlap,
             "navigation_usability_failure_replicates": counts["navigation_usability_failure"],

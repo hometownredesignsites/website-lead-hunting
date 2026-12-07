@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run blinded v9.18 NIM assessment and fill missing ChatGPT replicate slots."""
+"""Run blinded v9.19 NIM assessment and fill missing ChatGPT replicate slots."""
 from __future__ import annotations
 
 import argparse
@@ -124,7 +124,7 @@ def nim_replicate_review(candidate_id: str, item: dict,
 
 def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                             review_dir: Path) -> tuple[Path, dict]:
-    """Capture the nine-view v9.18 NIM set without changing ChatGPT's four views."""
+    """Capture the nine-view v9.19 NIM set without changing ChatGPT's four views."""
     def run_capture(command: list[str], label: str) -> None:
         completed = subprocess.run(command, check=False, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -198,7 +198,7 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
     for item in probe_manifest.get("images", []):
         if item.get("view") == "desktop_scroll":
             images.append({**item, "path": str(target)})
-    manifest = {"method_version": "visual-only-v9.18", "images": images,
+    manifest = {"method_version": "visual-only-v9.19", "images": images,
                 "recapture_manifest": fresh_manifest,
                 "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture")}
     (screenshots_dir / "input-manifest.json").write_text(
@@ -281,7 +281,7 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
 
 
 def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[dict]) -> dict:
-    """Preserve v9.18 consensus floors when NIM fills one or more ChatGPT slots."""
+    """Preserve v9.19 consensus floors when NIM fills one or more ChatGPT slots."""
     if not fallback_map or mixed.get("status") != "passed":
         return mixed
     review = mixed.get("review") or {}
@@ -304,14 +304,14 @@ def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[di
         score_calibration = review.get("score_calibration") or {}
         score_calibration["nim_fallback_calibration_floor"] = {
             "applied": True, "score": floor, "reasons": reasons,
-            "source": "three-replicate v9.18 NIM consensus",
+            "source": "three-replicate v9.19 NIM consensus",
         }
         score_calibration["final_score_applied"] = score
         review["score_calibration"] = score_calibration
     review["nim_fallback_calibration_floor"] = {
         "applied": applied, "score": floor if applied else None,
         "reasons": reasons,
-        "source": "three-replicate v9.18 NIM consensus",
+        "source": "three-replicate v9.19 NIM consensus",
     }
     mixed["review"] = review
     mixed["site_outcome"] = review.get("site_outcome", mixed.get("site_outcome"))
