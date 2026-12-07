@@ -32,6 +32,8 @@ The first recalibration run on Smiley (GitHub run #382) returned NIM 50/Medium f
 
 The follow-up run #383 added true desktop/mobile bottom screenshots and used nine NIM views. NIM still returned Pass (0/0/0) and missed the user's reported nav and dark-text-on-dark-background problems, even though the bottom screenshots visibly included problematic content and mobile clipping. Thus, adding views and prompt specificity has not yet made NIM reliably detect these Smiley cues. Keep the human High override and treat further scoring floors as unvalidated until they are checked against the existing controls and a fresh holdout.
 
+The first run with the shared ChatGPT major-cue checklist (workflow run #47740585111) completed all three ChatGPT replicates and NIM. ChatGPT scored 80/80/55 (mean 72, Medium) and explicitly identified horizontal clipping in desktop and mobile screenshots. NIM used all nine views and returned 0/0/0 (Pass); all three replicates answered no for mobile clipping, horizontal scrolling, navigation failure, and low contrast. This shows the checklist helped ChatGPT report a major visible mobile issue, while NIM still missed the same screenshot evidence. Neither result establishes the user's separate report of navigation glitching during scrolling or unreadable dark text, which needs matching visible evidence in the captures. Preserve the human High label; do not count this development challenge as holdout accuracy.
+
 ### Shared major-cue checklist for ChatGPT and NIM
 
 ChatGPT receives only four screenshots (desktop/mobile top and mid), so its checklist must be judged strictly from those views. NIM may use its additional lower/bottom views, but both prompts should use the same cue meanings:
