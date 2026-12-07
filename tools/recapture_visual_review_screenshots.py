@@ -91,6 +91,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         top_target = output_dir / f"{viewport_name}_top.png"
         mid_target = output_dir / f"{viewport_name}_mid.png"
         lower_target = output_dir / f"{viewport_name}_lower.png"
+        bottom_target = output_dir / f"{viewport_name}_bottom.png"
         await page.screenshot(path=str(top_target), full_page=False, animations="disabled", timeout=45000)
         flow = await inspect_page_flow(page)
         top_page_flow = flow
@@ -211,6 +212,16 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         await page.wait_for_timeout(400)
         lower_state = await measure_scroll_state()
         await page.screenshot(path=str(lower_target), full_page=False, animations="disabled", timeout=45000)
+        bottom_scroll_px = int(lower_state.get("rootMax") or 0)
+        if bottom_scroll_px:
+            await page.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", bottom_scroll_px)
+        else:
+            for _ in range(4):
+                await page.keyboard.press("PageDown")
+                await page.wait_for_timeout(150)
+        await page.wait_for_timeout(400)
+        bottom_state = await measure_scroll_state()
+        await page.screenshot(path=str(bottom_target), full_page=False, animations="disabled", timeout=45000)
         with Image.open(top_target) as image:
             width, height = image.size
             image.verify()
@@ -222,6 +233,10 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             if image.size != (viewport["width"], viewport["height"]):
                 raise RuntimeError(f"Unexpected {viewport_name} lower screenshot dimensions: {image.size}")
             image.verify()
+        with Image.open(bottom_target) as image:
+            if image.size != (viewport["width"], viewport["height"]):
+                raise RuntimeError(f"Unexpected {viewport_name} bottom screenshot dimensions: {image.size}")
+            image.verify()
         max_observed = max((scroll_depth(state) for state in observed_positions), default=0)
         capture_scroll_px = scroll_depth(capture_state)
         return {
@@ -229,13 +244,16 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             "viewport": viewport_name,
             "width": width,
             "height": height,
-            "bytes": top_target.stat().st_size + mid_target.stat().st_size,
+            "bytes": sum(path.stat().st_size for path in
+                          (top_target, mid_target, lower_target, bottom_target)),
             "http_status": response.status,
             "final_url": final_url,
             "path": top_target.name,
             "mid_path": mid_target.name,
             "lower_path": lower_target.name,
+            "bottom_path": bottom_target.name,
             "lower_capture_scroll_px": int(lower_state.get("windowY") or lower_state.get("rootY") or 0),
+            "bottom_capture_scroll_px": int(bottom_state.get("windowY") or bottom_state.get("rootY") or 0),
             "page_flow": top_page_flow,
             "hero_media": top_page_flow.get("hero_media", {}),
             "mid_capture_target": capture_target,

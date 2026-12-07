@@ -255,7 +255,7 @@ def request_nim_calibration_cues(api_key: str, state: dict, assets: dict) -> tup
         "region occupying more than half the remaining mid screenshot. Cite heading and view.\n"
         "visual_gap_severity: none|minor|moderate|severe for repeated unusually large empty intervals between page sections "
         "that visibly disrupt the content flow; normal spacing is none. Severe means multiple large gaps make the page feel broken or difficult to follow.\n"
-        "text_legibility_severity: none|minor|moderate|severe for visible small, low-contrast, or densely packed text, including black/dark text over dark page backgrounds in scrolled/lower sections; severe means the text is not practically readable at the shown viewport. Cite the view, affected text, and background.\n"
+        "text_legibility_severity: none|minor|moderate|severe for visible small, low-contrast, or densely packed text, including black/dark text over dark page backgrounds in scrolled/lower/bottom sections; inspect desktop_bottom and mobile_bottom, and severe means the text is not practically readable at the shown viewport. Cite the view, affected text, and background.\n"
         "mobile_compression_severity: none|minor|moderate|severe when mobile content is squeezed into a narrow strip or important content "
         "is clipped/crowded; severe means the layout materially prevents reading or use. Do not use document-width measurements. Cite visible evidence.\n"
         "placeholder_severity: none|minor|moderate|severe for visible blank logos, image placeholders, or empty service cards in any supplied view that interrupt "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run blinded v9.17 NIM assessment and fill missing ChatGPT replicate slots."""
+"""Run blinded v9.18 NIM assessment and fill missing ChatGPT replicate slots."""
 from __future__ import annotations
 
 import argparse
@@ -106,7 +106,7 @@ def nim_replicate_review(candidate_id: str, item: dict) -> dict:
 
 def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                             review_dir: Path) -> tuple[Path, dict]:
-    """Capture the seven-view v9.17 NIM set without changing ChatGPT's four views."""
+    """Capture the nine-view v9.18 NIM set without changing ChatGPT's four views."""
     def run_capture(command: list[str], label: str) -> None:
         completed = subprocess.run(command, check=False, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -146,7 +146,8 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
             continue
         if not (capture.get("scroll_validation") or {}).get("verified"):
             raise RuntimeError(f"NIM {viewport} recapture did not verify a distinct scrolled mid view.")
-        for view, field in (("top", "path"), ("mid", "mid_path"), ("lower", "lower_path")):
+        for view, field in (("top", "path"), ("mid", "mid_path"), ("lower", "lower_path"),
+                            ("bottom", "bottom_path")):
             source = fresh_dir / str(capture.get(field) or "")
             if not source.is_file():
                 raise FileNotFoundError(f"NIM {viewport}_{view} screenshot was not captured.")
@@ -158,8 +159,10 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                 source_top = 0
             elif view == "mid":
                 source_top = int((capture.get("scroll_validation") or {}).get("capture_scroll_px") or 0)
-            else:
+            elif view == "lower":
                 source_top = int(capture.get("lower_capture_scroll_px") or 0)
+            else:
+                source_top = int(capture.get("bottom_capture_scroll_px") or 0)
             images.append({
                 "viewport": viewport, "view": view, "path": str(target),
                 "source_top_px": source_top,
@@ -177,7 +180,7 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
     for item in probe_manifest.get("images", []):
         if item.get("view") == "desktop_scroll":
             images.append({**item, "path": str(target)})
-    manifest = {"method_version": "visual-only-v9.17", "images": images,
+    manifest = {"method_version": "visual-only-v9.18", "images": images,
                 "recapture_manifest": fresh_manifest,
                 "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture")}
     (screenshots_dir / "input-manifest.json").write_text(
@@ -243,7 +246,7 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
 
 
 def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[dict]) -> dict:
-    """Preserve v9.17 consensus floors when NIM fills one or more ChatGPT slots."""
+    """Preserve v9.18 consensus floors when NIM fills one or more ChatGPT slots."""
     if not fallback_map or mixed.get("status") != "passed":
         return mixed
     review = mixed.get("review") or {}
@@ -266,14 +269,14 @@ def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[di
         score_calibration = review.get("score_calibration") or {}
         score_calibration["nim_fallback_calibration_floor"] = {
             "applied": True, "score": floor, "reasons": reasons,
-            "source": "three-replicate v9.17 NIM consensus",
+            "source": "three-replicate v9.18 NIM consensus",
         }
         score_calibration["final_score_applied"] = score
         review["score_calibration"] = score_calibration
     review["nim_fallback_calibration_floor"] = {
         "applied": applied, "score": floor if applied else None,
         "reasons": reasons,
-        "source": "three-replicate v9.17 NIM consensus",
+        "source": "three-replicate v9.18 NIM consensus",
     }
     mixed["review"] = review
     mixed["site_outcome"] = review.get("site_outcome", mixed.get("site_outcome"))
@@ -334,13 +337,14 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         }
         page_flow_context = str(summarize_page_flow(nim_manifest.get("images", [])))
         # Use the same v9 question inventory, deterministic cue scoring, and
-        # calibrated floors validated by the blinded v9.17 cohort replay.
+        # calibrated floors validated by the blinded v9 cohort replay; expanded
+        # capture coverage and more specific navigation cues are development changes.
         nim_visual_review.CUE_QUESTIONS = v9_cues.CUE_QUESTIONS
         nim_visual_review.cue_factor_severities = v9_cues.cue_factor_severities
         nim_visual_review.make_cue_prompt = v9_cues.make_cue_prompt
         nim_visual_review.SCREEN_NAMES = (
-            "desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid",
-            "mobile_lower", "desktop_scroll",
+            "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",
+            "mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom", "desktop_scroll",
         )
         nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
@@ -348,8 +352,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         nim = apply_v9_floors(nim, nim_manifest, str(candidate.get("hero_media", {}).get("status") or "unknown"))
         nim["candidate_id"] = candidate_id
         nim["views_used"] = [
-            "desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid",
-            "mobile_lower", "desktop_scroll",
+            "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",
+            "mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom", "desktop_scroll",
         ]
         (review_dir / "nim-review.json").write_text(json.dumps(nim, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         replicate_dir = review_dir / "nim-replicates"
