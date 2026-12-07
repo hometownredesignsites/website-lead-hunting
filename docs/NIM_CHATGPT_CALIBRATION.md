@@ -40,6 +40,10 @@ The v9.19 validation rerun (workflow run #47744256247) confirmed the correction:
 
 NIM captures eight ordered scroll-sequence screenshots (four each for desktop and mobile) after successive wheel events, then retains those individual frames in the artifact and sends them as two labeled contact sheets to stay within NIM's request limits. It also receives 2x enlarged bottom-detail crops. Navigation cues require a visible state change or blocked content across at least two named sequence panels; two of three primary NIM replicates must identify the issue to apply the High floor. Low-contrast cues explicitly inspect the text against the pixels immediately behind it, and the supplemental pass can apply the existing Medium floor only when it rates legibility moderate/severe and cites both desktop and mobile detail crops. Raw NIM replicate scores remain separate from calibrated scores. These changes target the Smiley failure mode and must be evaluated on the fresh rerun before treating either cue as calibrated.
 
+### v9.21 corroborated severe dated-design floor
+
+The prior score mapping allowed a replicate to call design freshness severe (50 points) while a 0/50/50 mean still landed at Pass. The High floor now applies only when at least one NIM replicate rates design freshness severe, a second replicate rates it moderate or severe, and the independent site audit detects an old copyright footer year. The footer date corroborates the dated-design finding but does not score by itself. The result retains the raw replicate scores, records the two replicate counts and footer years, and reports the applied High-floor reason separately.
+
 ### Shared major-cue checklist for ChatGPT and NIM
 
 ChatGPT receives only four screenshots (desktop/mobile top and mid), so its checklist must be judged strictly from those views. NIM may use its additional lower/bottom views, but both prompts should use the same cue meanings:

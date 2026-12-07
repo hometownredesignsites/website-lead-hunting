@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run blinded v9.20 NIM assessment and fill missing ChatGPT replicate slots."""
+"""Run blinded v9.21 NIM assessment and fill missing ChatGPT replicate slots."""
 from __future__ import annotations
 
 import argparse
@@ -259,7 +259,7 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                            "source_dimensions": {"width": detail.width, "height": detail.height},
                            "scrollable_height_px": int((bottom_capture.get("scroll_validation") or {}).get("scrollable_range_px") or 0),
                            "crop": "2x enlarged lower half of the verified bottom viewport for text-legibility review"})
-    manifest = {"method_version": "visual-only-v9.20", "images": images,
+    manifest = {"method_version": "visual-only-v9.21", "images": images,
                 "recapture_manifest": fresh_manifest,
                 "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture"),
                 "scroll_sequence": probe_manifest.get("scroll_sequence")}
@@ -343,7 +343,7 @@ def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict
 
 
 def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[dict]) -> dict:
-    """Preserve v9.20 consensus floors when NIM fills one or more ChatGPT slots."""
+    """Preserve v9.21 consensus floors when NIM fills one or more ChatGPT slots."""
     if not fallback_map or mixed.get("status") != "passed":
         return mixed
     review = mixed.get("review") or {}
@@ -366,14 +366,14 @@ def apply_nim_fallback_calibration(mixed: dict, nim: dict, fallback_map: list[di
         score_calibration = review.get("score_calibration") or {}
         score_calibration["nim_fallback_calibration_floor"] = {
             "applied": True, "score": floor, "reasons": reasons,
-            "source": "three-replicate v9.20 NIM consensus",
+            "source": "three-replicate v9.21 NIM consensus",
         }
         score_calibration["final_score_applied"] = score
         review["score_calibration"] = score_calibration
     review["nim_fallback_calibration_floor"] = {
         "applied": applied, "score": floor if applied else None,
         "reasons": reasons,
-        "source": "three-replicate v9.20 NIM consensus",
+        "source": "three-replicate v9.21 NIM consensus",
     }
     mixed["review"] = review
     mixed["site_outcome"] = review.get("site_outcome", mixed.get("site_outcome"))
@@ -448,7 +448,14 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
                                          page_flow_context=page_flow_context)
-        nim = apply_v9_floors(nim, nim_manifest, str(candidate.get("hero_media", {}).get("status") or "unknown"))
+        copyright_footer_signal = (
+            (review.get("script_audit_evidence") or {}).get("copyright_footer_signal") or {}
+        )
+        nim = apply_v9_floors(
+            nim, nim_manifest,
+            str(candidate.get("hero_media", {}).get("status") or "unknown"),
+            copyright_footer_signal,
+        )
         nim["candidate_id"] = candidate_id
         nim["views_used"] = [
             "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",

@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.20"
+RESULT_PROTOCOL = "visual-only-v9.21"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -34,7 +34,8 @@ def page_flow_context(manifest: dict) -> str:
     return str(summary)
 
 
-def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dict:
+def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
+                    copyright_footer_signal: dict | None = None) -> dict:
     reps = result.get("replicates") or []
     page_flow = {}
     mid_views = {item.get("viewport"): item for item in manifest.get("images", []) if item.get("view") == "mid"}
@@ -69,6 +70,17 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
             (r.get("cue_answers") or {}).get("multiple_areas_dated_desktop") == "yes"
             or (r.get("cue_answers") or {}).get("multiple_areas_dated_mobile") == "yes" for r in reps),
     }
+    freshness_choices = [
+        str(((r.get("answers") or {}).get("design_freshness") or {}).get("choice") or "").casefold()
+        for r in reps
+    ]
+    severe_freshness_replicates = sum(choice == "severe" for choice in freshness_choices)
+    material_freshness_replicates = sum(choice in {"moderate", "severe"} for choice in freshness_choices)
+    footer_signal = copyright_footer_signal if isinstance(copyright_footer_signal, dict) else {}
+    older_footer_years = sorted({
+        int(year) for year in (footer_signal.get("older_years") or [])
+        if isinstance(year, int) or (isinstance(year, str) and year.isdigit())
+    })
     late_gallery_replicates = sum(
         1 for r in reps
         if (r.get("calibration_cues") or {}).get("project_timing", {}).get("top_examples") in {"none", "one"}
@@ -121,6 +133,17 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
         high.append("repeated major blank intervals combined with recurring readability problems")
     if counts["image_text_obstruction"] >= 2:
         high.append("text or UI substantially obscures important imagery in multiple views")
+    corroborated_severe_dated_design = (
+        severe_freshness_replicates >= 1
+        and material_freshness_replicates >= 2
+        and bool(older_footer_years)
+    )
+    if corroborated_severe_dated_design:
+        years = ", ".join(str(year) for year in older_footer_years)
+        high.append(
+            "a severe dated-design finding is corroborated by another NIM replicate "
+            f"and independently detected stale copyright footer year(s): {years}"
+        )
     palette = supplemental_choice("visual_palette_overload")
     sticky_overlap = supplemental_choice("sticky_navigation_overlap")
     sticky_evidence = str((supplemental.get("sticky_navigation_overlap") or {}).get("evidence") or "")
@@ -162,9 +185,16 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str) -> dic
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.20",
+        "version": "visual-only-v9.21",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
+        "design_freshness_severe_replicates": severe_freshness_replicates,
+        "design_freshness_moderate_or_severe_replicates": material_freshness_replicates,
+        "copyright_footer_support": {
+            "older_years": older_footer_years,
+            "supports_design_high_floor": corroborated_severe_dated_design,
+            "counts_as_standalone_score": False,
+        },
         "hero_media_status_for_page_flow": hero_media_status,
         "page_flow": page_flow,
         "mobile_page_viewports": round(mobile_page_viewports, 1),
