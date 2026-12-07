@@ -1,0 +1,53 @@
+name: Pace legacy ChatGPT recoveries
+run-name: Pace legacy ChatGPT recovery queue
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: website-lead-hunt-private-operations-${{ github.repository }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  dispatch_one_recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out workflow code
+        uses: actions/checkout@v5
+
+      - name: Check out private operations data
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: git-chatgpt
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-results
+
+      - name: Load queue data
+        run: python tools/private_results.py copy-in --private-repo private-results
+
+      - name: Dispatch one due site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: >-
+          python tools/dispatch_legacy_chatgpt_recoveries.py
+          --queue runs/legacy-chatgpt-auth-recovery-20261207/LEGACY_CHATGPT_RECOVERY_QUEUE.json
+
+      - name: Commit queue state
+        if: always()
+        env:
+          PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+        run: >-
+          python tools/private_results.py commit-runs --private-repo private-results
+          --message "Advance paced legacy ChatGPT recovery queue"

@@ -1,5 +1,5 @@
 name: Queue direct-URL website assessment
-run-name: Direct URL assessment ${{ inputs.business_name }}
+run-name: ${{ inputs.recovery_queue_key != '' && format('Legacy recovery {0} — {1}', inputs.recovery_queue_key, inputs.business_name) || format('Direct URL assessment {0}', inputs.business_name) }}
 
 on:
   workflow_dispatch:
@@ -19,6 +19,11 @@ on:
         type: string
       city:
         description: City or service area (optional)
+        required: false
+        default: ""
+        type: string
+      recovery_queue_key:
+        description: Private paced recovery queue key, when dispatched by the recovery scheduler
         required: false
         default: ""
         type: string
