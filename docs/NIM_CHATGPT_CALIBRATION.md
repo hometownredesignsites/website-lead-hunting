@@ -30,6 +30,20 @@ Use Smiley Indianapolis as a high-severity challenge case because the user revie
 
 The first recalibration run on Smiley (GitHub run #382) returned NIM 50/Medium from replicate scores 5, 0, and 5. NIM marked navigation usability failure and low contrast as absent. Review of the run's capture manifest showed that its previous lower screenshots stopped at 72% of the page and the scrolled desktop view at 54%; the footer and final sections were not included. This failure is evidence to improve capture coverage and cue specificity, not evidence that Smiley is Medium.
 
+The follow-up run #383 added true desktop/mobile bottom screenshots and used nine NIM views. NIM still returned Pass (0/0/0) and missed the user's reported nav and dark-text-on-dark-background problems, even though the bottom screenshots visibly included problematic content and mobile clipping. Thus, adding views and prompt specificity has not yet made NIM reliably detect these Smiley cues. Keep the human High override and treat further scoring floors as unvalidated until they are checked against the existing controls and a fresh holdout.
+
+### Shared major-cue checklist for ChatGPT and NIM
+
+ChatGPT receives only four screenshots (desktop/mobile top and mid), so its checklist must be judged strictly from those views. NIM may use its additional lower/bottom views, but both prompts should use the same cue meanings:
+
+1. Navigation unusable in a shown view: important labels/controls are clipped, overlapped, duplicated/garbled, or visibly outside the viewport. A normal sticky nav or small alignment flaw is not a failure; screenshots cannot establish unseen scroll behavior.
+2. Text practically unreadable: strong low contrast (including dark text on dark backgrounds), obscuring imagery, or text too small/dense to read or scan. Identify the affected content and view.
+3. Major mobile layout failure: important content/controls are cut off, overlap, or compress into an unusable layout. Separate real clipping from a narrow but usable column.
+4. Hero absent or substantially obscured in the shown first view.
+5. Large blank, broken, or visibly incomplete section, only when the screenshot itself supports a defect and capture/loading issues are not a plausible explanation.
+
+This is a prioritization checklist, not a separate score or automatic floor. Map evidence to existing factors, count one cause once, cite the exact screenshot and user impact, and do not infer unseen content. A good hero with supporting imagery far below the captured view may support a lower-level portfolio concern, but scroll depth alone is not a High-level defect. For fair model-alignment analysis, first compare ChatGPT and NIM on the same four images; evaluate NIM's additional-view benefit separately.
+
 ### Smiley challenge-case feedback
 
 The reviewer reports that Smiley's navigation glitches while scrolling and makes the site impossible to use, and that black text over dark backgrounds in scrolled sections makes content hard to read. The v9 NIM development rubric now asks explicitly about navigation that is visibly glitched/layered or blocks page sections, and about black/dark text on dark backgrounds in lower, bottom, and scrolled views. A navigation-usability cue must be identified by at least two of three NIM replicates to apply the High floor. Severe text legibility independently applies the High floor when the text is not practically readable; moderate text issues still need corroborating material evidence. Treat Smiley as a development challenge, not independent holdout evidence, and preserve the user's High override until a fresh NIM run shows the cue evidence and resulting score.
