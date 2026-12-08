@@ -75,6 +75,18 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                  for calibration in replicate_calibrations
              ))
         )
+        applied_http_only_points = (
+            (replicate_calibrations[selected_index - 1].get("http_only_points", 0)
+             if selected_index else statistics.mean(
+                 calibration.get("http_only_points", 0) for calibration in replicate_calibrations
+             ))
+        )
+        applied_http_only_status = (
+            replicate_calibrations[selected_index - 1].get("http_only_transport_status", "unknown")
+            if selected_index else
+            (replicate_calibrations[0].get("http_only_transport_status", "unknown")
+             if replicate_calibrations else "unknown")
+        )
         method = (
             f"Score range was {aggregation['range']} (trigger >= {aggregation['threshold_points']}); "
             f"{'used the highest valid, evidence-supported replicate ' + str(aggregation['selected_replicate']) if aggregation['override_applied'] else 'used the arithmetic mean because the maximum-score evidence did not qualify' if aggregation['disagreement_review_required'] else 'used the arithmetic mean'}; rounded half up for means; applied Pass/Medium/High bands afterward."
@@ -108,6 +120,11 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                     calibration.get("dated_style_corroboration_points", 0)
                     for calibration in replicate_calibrations
                 ),
+                "http_only_points_applied": applied_http_only_points,
+                "http_only_points_mean": statistics.mean(
+                    calibration.get("http_only_points", 0) for calibration in replicate_calibrations
+                ),
+                "http_only_transport_status": applied_http_only_status,
                 "replicate_scores": scores,
                 "replicate_score_mean": exact_mean,
                 "disagreement": aggregation,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v18"
+ASSESSMENT_VERSION = "fixed-factors-v19"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -18,6 +18,7 @@ FACTORS = {
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
 DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 40, "severe": 60}
 DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
+HTTP_ONLY_TRANSPORT_POINTS = 10
 # Interaction audit findings support redesign triage, but should not outweigh
 # visual evidence. Broken customer-facing images are scored as visual defects.
 TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
@@ -115,6 +116,16 @@ def broken_image_severity(images: dict | None, confirmed_count: int) -> str:
         if area >= 48_000:
             return "severe"
     return "moderate" if confirmed_count else "none"
+
+
+def http_only_transport_status(audit: dict | None) -> str:
+    """Read the audited final-page transport signal; HTTP subresources do not count."""
+    value = ((audit or {}).get("signals") or {}).get("no_https")
+    if value == "issue" or value is True:
+        return "http_only_observed"
+    if value == "clear" or value is False:
+        return "https_observed"
+    return "unknown"
 
 
 def _source_matches(key: str, source) -> bool:
@@ -378,6 +389,8 @@ def normalize_and_score(
     hero = (audit or {}).get("hero_media") or {}
     hero_status = "present" if hero_video_present else str(hero.get("status", "unknown")).casefold()
     hero_absence_points = 45 if hero_status == "absent" else 0
+    http_status = http_only_transport_status(audit)
+    http_only_points = HTTP_ONLY_TRANSPORT_POINTS if http_status == "http_only_observed" else 0
     normalized = {}
     errors = []
     uncertain = []
@@ -430,11 +443,13 @@ def normalize_and_score(
     if errors:
         return {"errors": errors, "factors": normalized, "score": None, "verdict": "uncertain",
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,
-                "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present}
+                "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present,
+                "http_only_transport_status": http_status, "http_only_points": http_only_points}
     if uncertain:
         return {"errors": [], "factors": normalized, "score": None, "verdict": "uncertain",
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,
-                "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present}
+                "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present,
+                "http_only_transport_status": http_status, "http_only_points": http_only_points}
     points = {}
     for key, item in normalized.items():
         if item["state"] != "assessed":
@@ -477,7 +492,8 @@ def normalize_and_score(
         # User rubric: a prominent first-view video is assumed to play and
         # makes the hero-imagery factor neutral regardless of model judgment.
         points["hero_imagery"] = 0
-    score = min(100, sum(points.values()) + stale_copyright_points + dated_style_corroboration_points)
+    score = min(100, sum(points.values()) + stale_copyright_points
+                + dated_style_corroboration_points + http_only_points)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     return {"errors": [], "factors": normalized, "factor_points": points,
             "hero_media_absence_points": hero_absence_points,
@@ -486,4 +502,6 @@ def normalize_and_score(
             "dated_design_floor_points": dated_design_floor_points,
             "stale_copyright_points": stale_copyright_points,
             "dated_style_corroboration_points": dated_style_corroboration_points,
+            "http_only_transport_status": http_status,
+            "http_only_points": http_only_points,
             "score": score, "verdict": verdict, "uncertain_factors": []}

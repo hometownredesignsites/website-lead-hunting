@@ -46,12 +46,14 @@ for _replicate in REPLICATES:
                           f"replicate_{_replicate}_factor_points_json",
                           f"replicate_{_replicate}_stale_copyright_points",
                           f"replicate_{_replicate}_dated_style_corroboration_points",
+                          f"replicate_{_replicate}_http_only_points",
                           f"replicate_{_replicate}_evidence_supported"))
 MASTER_FIELDS.extend((
     "average_score_exact", "score", "average_factor_points_json",
     "applied_factor_points_json", "average_stale_copyright_points",
     "applied_stale_copyright_points", "average_dated_style_corroboration_points",
     "applied_dated_style_corroboration_points", "applied_replicate", "score_range", "score_aggregation",
+    "average_http_only_points", "applied_http_only_points",
     "disagreement_review_required",
     "provisional_outcome", "final_outcome", "assessment_state",
     "latest_replicate_status", "updated_at", "actions_run_url",
@@ -67,6 +69,8 @@ HIGH_MEDIUM_OMIT_FIELDS = {
     "replicate_1_dated_style_corroboration_points", "replicate_2_dated_style_corroboration_points",
     "replicate_3_dated_style_corroboration_points", "average_dated_style_corroboration_points",
     "applied_dated_style_corroboration_points",
+    "replicate_1_http_only_points", "replicate_2_http_only_points", "replicate_3_http_only_points",
+    "average_http_only_points", "applied_http_only_points",
     "replicate_1_evidence_supported", "replicate_2_evidence_supported", "replicate_3_evidence_supported",
     "average_score_exact", "applied_factor_points_json", "applied_replicate", "score_range",
     "score_aggregation", "disagreement_review_required",
@@ -197,6 +201,7 @@ def apply_event(repo: Path, event: dict) -> dict:
         row[f"replicate_{index}_dated_style_corroboration_points"] = str(
             calibration.get("dated_style_corroboration_points", 0)
         )
+        row[f"replicate_{index}_http_only_points"] = str(calibration.get("http_only_points", 0))
         factor_points = {
             factor: (calibration.get("factor_points") or {}).get(factor, {}).get("points", 0)
             for factor in FACTORS
@@ -286,6 +291,16 @@ def apply_event(repo: Path, event: dict) -> dict:
             ) if aggregation.get("override_applied") and aggregation.get("selected_replicate")
             else row["average_dated_style_corroboration_points"]
         )
+        http_points = [
+            float(row.get(f"replicate_{replicate}_http_only_points") or 0)
+            for replicate in valid_indices
+        ]
+        row["average_http_only_points"] = f"{mean(http_points):.2f}"
+        row["applied_http_only_points"] = (
+            row.get(f"replicate_{valid_indices[aggregation['selected_replicate'] - 1]}_http_only_points", "0")
+            if aggregation.get("override_applied") and aggregation.get("selected_replicate")
+            else row["average_http_only_points"]
+        )
     else:
         row["average_score_exact"] = ""
         row["score"] = ""
@@ -296,6 +311,8 @@ def apply_event(repo: Path, event: dict) -> dict:
         row["applied_stale_copyright_points"] = ""
         row["average_dated_style_corroboration_points"] = ""
         row["applied_dated_style_corroboration_points"] = ""
+        row["average_http_only_points"] = ""
+        row["applied_http_only_points"] = ""
         row["score_range"] = ""
         row["score_aggregation"] = ""
         row["applied_replicate"] = ""

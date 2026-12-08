@@ -122,7 +122,9 @@ def nim_replicate_review(candidate_id: str, item: dict,
     score_calibration = {"factor_points": {
         key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
     }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
-        "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0)}
+        "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
+        "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
+        "http_only_points": scoring.get("http_only_points", 0)}
     if minimum_score is not None:
         score_calibration["nim_fallback_consistency_floor"] = {
             "applied": floor_applied,
@@ -506,7 +508,9 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                         key: {"points": value}
                         for key, value in (scoring.get("factor_points") or {}).items()
                     }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
-                        "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0)},
+                        "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
+                        "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
+                        "http_only_points": scoring.get("http_only_points", 0)},
                     "factor_assessments": scoring.get("factors") or {},
                     "nim_replicate": item,
                 },
