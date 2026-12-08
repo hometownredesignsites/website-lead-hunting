@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v19"
+ASSESSMENT_VERSION = "fixed-factors-v20"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -18,7 +18,7 @@ FACTORS = {
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
 DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 40, "severe": 60}
 DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
-HTTP_ONLY_TRANSPORT_POINTS = 10
+HTTP_ONLY_TRANSPORT_POINTS = 55
 # Interaction audit findings support redesign triage, but should not outweigh
 # visual evidence. Broken customer-facing images are scored as visual defects.
 TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
