@@ -50,10 +50,12 @@ flowchart TD
     N --> O[Four-image visual assessment]
     O --> P[Merge scorecards + attempts privately]
     O --> Q[Upload per-site diagnostics<br/>Actions artifact; 7 days]
-    P --> R{Recoverable visual failures?}
-    R -- yes --> S[Retry after 30 minutes<br/>fresh job; up to 2 rounds]
+    P --> R{Candidate outcome?}
+    R -- recoverable runner failure --> S[Retry after 30 minutes<br/>reuse original screenshots; up to 2 rounds]
     S --> P
-    R -- terminal --> T{More eligible sites?}
+    R -- valid uncertain verdict --> X[Retry once after 30 minutes<br/>capture fresh screenshots]
+    X --> P
+    R -- pass, permanent failure,<br/>or retry limit reached --> T{More eligible sites?}
     T -- yes --> L
     T -- no --> U[Checkpoint category and start next type]
     U --> E
