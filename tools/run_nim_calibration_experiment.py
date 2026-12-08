@@ -249,9 +249,12 @@ def evaluate_candidate(candidate_dir: Path, api_key: str, replicate_count: int, 
         "business_name": str(candidate.get("business_name") or "Local business website"),
         "final_url": str(candidate.get("website") or ""),
     }
-    audit = {key: {"state": "not_applicable", "severity": None, "source": "excluded",
-                   "evidence": "Visual-only calibration; technical audits are excluded."}
-             for key in ("broken_images", "interactions")}
+    audit = {
+        "broken_images": {"state": "uncertain", "severity": None, "source": "script_audit",
+                          "evidence": "No automated image audit accompanied this screenshot-only calibration set."},
+        "interactions": {"state": "not_applicable", "severity": None, "source": "excluded",
+                         "evidence": "Visual-only calibration excludes interaction checks."},
+    }
     result = nim_visual_review.evaluate(record, candidate_dir, api_key, replicate_count=replicate_count,
                                         audit_factor_assessments=audit,
                                         page_flow_context=page_flow_context(manifest))

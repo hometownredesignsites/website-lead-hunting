@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v17"
+ASSESSMENT_VERSION = "fixed-factors-v18"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -18,9 +18,8 @@ FACTORS = {
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
 DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 40, "severe": 60}
 DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
-# Technical audit findings support redesign triage, but should not outweigh the
-# five screenshot-based factors. A single broken link or control is a minor
-# signal, not enough by itself to turn a sound visual site into a High lead.
+# Interaction audit findings support redesign triage, but should not outweigh
+# visual evidence. Broken customer-facing images are scored as visual defects.
 TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
 FACTOR_SOURCES = {
     "hero_imagery": "screenshots", "image_quality": "screenshots",
@@ -98,6 +97,24 @@ def classify_broken_image_audit(images: dict | None) -> dict:
         "transient_request_failures": transient_failures,
         "screenshot_fallback_allowed": bool(fallback_allowed),
     }
+
+
+def broken_image_severity(images: dict | None, confirmed_count: int) -> str:
+    """Rate confirmed, visible failed content images by prominence and count."""
+    if confirmed_count >= 2:
+        return "severe"
+    for item in (images or {}).get("images", []) or []:
+        if not isinstance(item, dict) or item.get("visible", True) is False:
+            continue
+        if not (item.get("failed") or item.get("result") in {"broken", "request_failed"}):
+            continue
+        try:
+            area = int(item.get("rendered_width", 0) or 0) * int(item.get("rendered_height", 0) or 0)
+        except (TypeError, ValueError):
+            area = 0
+        if area >= 48_000:
+            return "severe"
+    return "moderate" if confirmed_count else "none"
 
 
 def _source_matches(key: str, source) -> bool:
@@ -268,7 +285,24 @@ def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_availa
     )
     factor = factors.get("broken_images") or {}
     screenshot_fallback_assessment = False
-    if fallback_available and _screenshot_explicitly_finds_no_broken_images(factor):
+    if confirmed_failures:
+        failed_records = [item for item in images.get("images", []) or []
+                          if isinstance(item, dict) and item.get("visible", True) is not False
+                          and (item.get("failed") or item.get("result") in {"broken", "request_failed"})]
+        detail = ""
+        labels = [str(item.get("alt") or "").strip() for item in failed_records]
+        labels = [label for label in labels if label]
+        if labels:
+            detail = " Visible failed images include: " + ", ".join(labels[:4]) + "."
+        factors["broken_images"] = {
+            "state": "assessed",
+            "severity": broken_image_severity(images, confirmed_failures),
+            "source": "script_audit",
+            "evidence": (f"Source-backed audit confirmed {confirmed_failures} visible customer-facing image(s) failed to load; "
+                         "broken content images materially damage page presentation and trust." + detail),
+        }
+        screenshot_fallback_assessment = True
+    elif fallback_available and _screenshot_explicitly_finds_no_broken_images(factor):
         factors["broken_images"] = {
             "state": "assessed", "severity": "none",
             "evidence": ("The script audit had only unresolved or uncorrelated image evidence. All four screenshots "
@@ -280,7 +314,7 @@ def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_availa
         # A model assessment grounded in the supplied screenshots is a valid
         # fallback when the automated image check is inconclusive.
         screenshot_fallback_assessment = True
-    elif image_sample_accepted and not confirmed_failures:
+    elif image_sample_accepted:
         factors["broken_images"] = {
             "state": "assessed", "severity": "none",
             "evidence": ("The script inspected every discovered lazy-loaded image and found no confirmed broken images."
@@ -291,7 +325,7 @@ def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_availa
                          "no confirmed broken images were found."),
             "source": "script_audit",
         }
-    elif image_status not in {"clear", "issues_found"} and not screenshot_fallback_assessment:
+    elif not screenshot_fallback_assessment:
         factors["broken_images"] = {
             "state": "uncertain", "severity": None,
             "evidence": f"Automated broken-image audit status is {image_status}; findings are incomplete.",
@@ -363,6 +397,9 @@ def normalize_and_score(
         if state not in {"assessed", "not_applicable", "uncertain"}:
             errors.append(f"{key} state must be assessed, not_applicable, or uncertain")
             continue
+        if key == "broken_images" and state == "not_applicable":
+            errors.append("broken_images must be assessed or uncertain; it can never be not_applicable")
+            continue
         if state == "assessed" and severity not in SEVERITY_POINTS:
             errors.append(f"{key} assessed severity must be none, minor, moderate, or severe")
             continue
@@ -404,7 +441,7 @@ def normalize_and_score(
             points[key] = 0
         elif key == "design_freshness":
             points[key] = DESIGN_FRESHNESS_POINTS[item["severity"]]
-        elif key in {"broken_images", "interactions"}:
+        elif key == "interactions":
             points[key] = TECHNICAL_SEVERITY_POINTS[item["severity"]]
         else:
             points[key] = SEVERITY_POINTS[item["severity"]]

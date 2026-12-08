@@ -18,7 +18,9 @@ from PIL import Image, ImageOps
 
 from prepare_chatgpt_visual_review import load_candidate, script_audit_summary
 from nim_visual_cue_calibration import CUE_QUESTIONS, cue_factor_severities, make_cue_prompt
-from visual_factor_scoring import normalize_and_score
+from visual_factor_scoring import (
+    broken_image_severity, classify_broken_image_audit, normalize_and_score,
+)
 from visual_replicate_aggregation import choose_aggregate_score
 
 
@@ -454,19 +456,21 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             factors["interactions"] = inherited_audit["interactions"]
         else:
             images = audit.get("broken_images") or {}
-            failed_images = int(images.get("failed_image_count", 0) or 0)
+            image_classification = classify_broken_image_audit(images)
+            failed_images = image_classification["confirmed_failed_image_count"]
             if failed_images:
-                severity = "severe" if failed_images >= 3 else "moderate"
+                severity = broken_image_severity(images, failed_images)
                 factors["broken_images"] = {"state": "assessed", "severity": severity,
                     "source": "script_audit",
-                    "evidence": f"The source-backed script audit confirmed {failed_images} broken image(s)."}
-            elif images.get("status") in {"clear", "sampled"}:
+                    "evidence": (f"The source-backed audit confirmed {failed_images} visible customer-facing image(s) failed to load; "
+                                 "broken content images materially damage page presentation and trust.")}
+            elif image_classification.get("status") in {"clear", "sampled"}:
                 factors["broken_images"] = {"state": "assessed", "severity": "none",
                     "source": "script_audit", "evidence": "The existing script audit found no confirmed broken images."}
             elif images.get("screenshot_fallback_allowed"):
-                factors["broken_images"] = {"state": "assessed", "severity": "none",
+                factors["broken_images"] = {"state": "uncertain", "severity": None,
                     "source": "screenshots_and_script_audit",
-                    "evidence": "Broken-image findings are excluded because the human labels measure visual design only."}
+                    "evidence": "The automated image audit was inconclusive and visible screenshot evidence was not independently classified; broken-image status is uncertain."}
             else:
                 factors["broken_images"] = {"state": "uncertain", "severity": None,
                     "source": "script_audit", "evidence": "The existing script audit did not establish a clean broken-image result."}

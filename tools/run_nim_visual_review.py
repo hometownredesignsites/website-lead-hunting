@@ -15,6 +15,7 @@ import nim_visual_cue_calibration_v9 as v9_cues
 import nim_visual_review
 from run_nim_calibration_experiment import apply_v9_floors
 from prepare_chatgpt_visual_review import load_candidate
+from visual_factor_scoring import broken_image_severity, classify_broken_image_audit
 def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     review = result.get("review")
     if isinstance(review, dict) and review.get("scorecard_validation_status") == "valid":
@@ -36,6 +37,29 @@ def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
                 replicate = len(reviews) + 1
             reviews.append({"replicate": replicate, **review})
     return reviews
+
+
+def broken_image_audit_factor(candidate: dict) -> dict:
+    images = (candidate.get("site_checks") or {}).get("broken_images") or {}
+    classification = classify_broken_image_audit(images)
+    count = classification["confirmed_failed_image_count"]
+    if count:
+        return {
+            "state": "assessed",
+            "severity": broken_image_severity(images, count),
+            "source": "script_audit",
+            "evidence": (f"Source-backed audit confirmed {count} visible customer-facing image(s) failed to load; "
+                         "broken content images materially damage page presentation and trust."),
+        }
+    if classification.get("status") in {"clear", "sampled"}:
+        return {
+            "state": "assessed", "severity": "none", "source": "script_audit",
+            "evidence": "The completed source-backed image audit found no confirmed broken content images.",
+        }
+    return {
+        "state": "uncertain", "severity": None, "source": "script_audit",
+        "evidence": f"The image audit status is {classification.get('status')}; no clean or failed result is established.",
+    }
 
 
 def valid_chatgpt_slots(review_dir: Path, result: dict) -> dict[int, dict]:
@@ -427,11 +451,12 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         candidate = load_candidate(run_dir, candidate_id)
         nim_dir, nim_manifest = capture_nim_screenshots(run_dir, candidate_id, candidate, review_dir)
         chatgpt_replicates = chatgpt_attempt_reviews(review_dir, result)
-        # Calibration labels are visual-design only; exclude automated technical factors.
+        # Interactions are excluded from visual-design labels. Broken customer
+        # images remain a scored visual defect and require source-backed audit evidence.
         audit_factors = {
-            key: {"state": "not_applicable", "severity": None, "source": "script_audit",
-                  "evidence": "Excluded because calibration labels measure visual design only."}
-            for key in ("broken_images", "interactions")
+            "broken_images": broken_image_audit_factor(candidate),
+            "interactions": {"state": "not_applicable", "severity": None, "source": "script_audit",
+                             "evidence": "No safe interaction audit was used for this NIM calibration assessment."},
         }
         page_flow_context = str(summarize_page_flow(nim_manifest.get("images", [])))
         # Use the same v9 question inventory, deterministic cue scoring, and
