@@ -1,0 +1,61 @@
+{
+  "status": "captured",
+  "screenshots": [
+    {
+      "status": "captured",
+      "viewport": "desktop",
+      "http_status": 200,
+      "final_url": "https://jebrownelectric.net/",
+      "title": "JE Brown Electric, Inc. - Home Page",
+      "scroll_validation": {
+        "verified": true,
+        "capture_scroll_px": 341,
+        "max_observed_scroll_px": 341,
+        "scrollable_range_px": 341,
+        "minimum_required_scroll_px": 150,
+        "positions": [
+          {
+            "method": "wheel",
+            "windowY": 341,
+            "rootY": 341,
+            "nested": [],
+            "rootMax": 341
+          }
+        ]
+      },
+      "mid_capture_target": {
+        "strategy": "local_browser_wheel",
+        "reason": "human-visible browser equivalent wheel scroll"
+      }
+    },
+    {
+      "status": "captured",
+      "viewport": "mobile",
+      "http_status": 200,
+      "final_url": "https://jebrownelectric.net/",
+      "title": "JE Brown Electric, Inc. - Home Page",
+      "scroll_validation": {
+        "verified": true,
+        "capture_scroll_px": 397,
+        "max_observed_scroll_px": 397,
+        "scrollable_range_px": 397,
+        "minimum_required_scroll_px": 150,
+        "positions": [
+          {
+            "method": "wheel",
+            "windowY": 397,
+            "rootY": 397,
+            "nested": [],
+            "rootMax": 397
+          }
+        ]
+      },
+      "mid_capture_target": {
+        "strategy": "local_browser_wheel",
+        "reason": "human-visible browser equivalent wheel scroll"
+      }
+    }
+  ],
+  "candidate_id": "direct-jebrownelectric-net-48344456759",
+  "requested_url": "https://jebrownelectric.net/"
+}

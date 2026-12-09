@@ -75,6 +75,16 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             raise ValueError("Website redirected to a non-public host")
         if response is None:
             raise RuntimeError("Website navigation returned no main-document response")
+        if response.status == 429:
+            # A rate-limit/interstitial response is not the business website.
+            # Treating its static error page as a successful capture creates
+            # identical top/mid screenshots and an unhelpful scroll failure.
+            retry_after = response.headers.get("retry-after", "")
+            raise RuntimeError(
+                "Website returned HTTP 429 Too Many Requests during "
+                f"{viewport_name} recapture (Retry-After: {retry_after or 'not provided'}). "
+                "No valid screenshots were captured; retry after the site limit clears."
+            )
         try:
             await page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:
