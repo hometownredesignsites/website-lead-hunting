@@ -1,0 +1,873 @@
+name: ChatGPT visual review batch
+
+on:
+  workflow_dispatch:
+    inputs:
+      review_run_key:
+        description: "Run key for the lead-hunt artifact containing the candidate ledger and screenshots"
+        required: true
+        type: string
+      review_source_run_id:
+        description: "Lead-hunt Actions run ID (from its Actions URL)"
+        required: true
+        type: string
+      review_candidate_ids:
+        description: "Optional: candidate IDs separated by commas or newlines. Leave blank for automatic selection (up to 20)."
+        required: false
+        default: ""
+        type: string
+      ScanInitPass:
+        description: "Include candidates whose initial technical assessment was Pass when selecting automatically"
+        required: true
+        default: true
+        type: boolean
+      SkipNimOnHigh:
+        description: "Skip NVIDIA NIM only when all three ChatGPT replicates are valid and High (disable for calibration comparisons)"
+        required: true
+        default: true
+        type: boolean
+      refresh_screenshots:
+        description: "Capture fresh desktop/mobile screenshots for an explicitly selected candidate (useful for a controlled rerun)"
+        required: false
+        default: false
+        type: boolean
+      local_capture_dir:
+        description: "Optional repo-relative folder containing local desktop/mobile top and mid captures plus recapture-manifest.json"
+        required: false
+        default: ""
+        type: string
+      automatic_retry_round:
+        description: "Managed by the retry scheduler; leave at 0 for a manual review"
+        required: false
+        default: "0"
+        type: string
+      retry_request_id:
+        description: "Managed by the retry scheduler; leave blank for a manual review"
+        required: false
+        default: ""
+        type: string
+      city_campaign_key:
+        description: "Managed by the city-upload campaign coordinator"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+# Share the repository-wide lock with every writer of the private operations repository.
+concurrency:
+  group: ${{ startsWith(inputs.review_run_key, 'human-high-calibration-') && format('human-high-calibration-{0}', github.repository) || format('website-lead-hunt-private-operations-{0}', github.repository) }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: ${{ !startsWith(inputs.review_run_key, 'nim-calibration-v9-') }}
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      candidate_ids: ${{ steps.matrix.outputs.candidate_ids }}
+      selected_count: ${{ steps.matrix.outputs.selected_count }}
+      selection_mode: ${{ steps.matrix.outputs.selection_mode }}
+      run_key: ${{ steps.validate.outputs.run_key }}
+      source_run_id: ${{ steps.validate.outputs.source_run_id }}
+      retry_round: ${{ steps.validate.outputs.retry_round }}
+      retry_request_id: ${{ steps.validate.outputs.retry_request_id }}
+      city_campaign_key: ${{ steps.validate.outputs.city_campaign_key }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Check out private operations data
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: git-chatgpt
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-results
+
+      - name: Check out shared private configuration
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: main
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-config
+
+      - name: Load candidate ledgers from private repository
+        run: python tools/private_results.py copy-in --private-repo private-results --config-repo private-config
+
+      - name: Validate batch and run key
+        id: validate
+        shell: bash
+        env:
+          REVIEW_RUN_KEY: ${{ inputs.review_run_key }}
+          REVIEW_SOURCE_RUN_ID: ${{ inputs.review_source_run_id }}
+          AUTOMATIC_RETRY_ROUND: ${{ inputs.automatic_retry_round }}
+          RETRY_REQUEST_ID: ${{ inputs.retry_request_id }}
+          CITY_CAMPAIGN_KEY: ${{ inputs.city_campaign_key }}
+        run: |
+          if ! [[ "$REVIEW_RUN_KEY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
+            echo "review_run_key contains invalid characters" >&2
+            exit 1
+          fi
+          if ! [[ "$REVIEW_SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "review_source_run_id must be a numeric GitHub Actions run ID" >&2
+            exit 1
+          fi
+          if ! [[ "$AUTOMATIC_RETRY_ROUND" =~ ^[0-2]$ ]]; then
+            echo "automatic_retry_round must be between 0 and 2" >&2
+            exit 1
+          fi
+          if [[ -n "$RETRY_REQUEST_ID" ]] && ! [[ "$RETRY_REQUEST_ID" =~ ^[A-Fa-f0-9,]{1,512}$ ]]; then
+            echo "retry_request_id contains invalid characters" >&2
+            exit 1
+          fi
+          if [[ "$AUTOMATIC_RETRY_ROUND" == "0" && -n "$RETRY_REQUEST_ID" ]] || \
+             [[ "$AUTOMATIC_RETRY_ROUND" != "0" && -z "$RETRY_REQUEST_ID" ]]; then
+            echo "automatic retry round and request ID must be provided together" >&2
+            exit 1
+          fi
+          if [[ -n "$CITY_CAMPAIGN_KEY" ]] && ! [[ "$CITY_CAMPAIGN_KEY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
+            echo "city_campaign_key contains invalid characters" >&2
+            exit 1
+          fi
+          echo "run_key=$REVIEW_RUN_KEY" >> "$GITHUB_OUTPUT"
+          echo "source_run_id=$REVIEW_SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "retry_round=$AUTOMATIC_RETRY_ROUND" >> "$GITHUB_OUTPUT"
+          echo "retry_request_id=$RETRY_REQUEST_ID" >> "$GITHUB_OUTPUT"
+          echo "city_campaign_key=$CITY_CAMPAIGN_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Build bounded candidate matrix
+        id: matrix
+        env:
+          REVIEW_CANDIDATE_IDS: ${{ inputs.review_candidate_ids }}
+          REVIEW_RUN_KEY: ${{ inputs.review_run_key }}
+          RETRY_ROUND: ${{ inputs.automatic_retry_round }}
+          RETRY_REQUEST_ID: ${{ inputs.retry_request_id }}
+          CITY_CAMPAIGN_KEY: ${{ inputs.city_campaign_key }}
+          SOURCE_RUN_ID: ${{ inputs.review_source_run_id }}
+          REFRESH_SCREENSHOTS: ${{ inputs.refresh_screenshots }}
+          SCAN_INIT_PASS: ${{ inputs.ScanInitPass }}
+        run: |
+          matrix_args=()
+          if [[ "$REFRESH_SCREENSHOTS" == "true" ]]; then
+            matrix_args+=(--refresh-screenshots)
+          fi
+          if [[ "$SCAN_INIT_PASS" == "true" ]]; then
+            matrix_args+=(--scan-init-pass)
+          else
+            matrix_args+=(--no-scan-init-pass)
+          fi
+          python tools/build_visual_review_matrix.py \
+            --candidate-ids "$REVIEW_CANDIDATE_IDS" \
+            --run-dir "runs/$REVIEW_RUN_KEY" \
+            --retry-round "$RETRY_ROUND" \
+            --retry-request-id "$RETRY_REQUEST_ID" \
+            --source-run-id "$SOURCE_RUN_ID" \
+            "${matrix_args[@]}" \
+            --github-output "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          values = {}
+          for line in Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8").splitlines():
+              if "=" in line:
+                  key, value = line.split("=", 1)
+                  values[key] = value
+          ids = json.loads(values["candidate_ids"])
+          mode = values.get("selection_mode", "manual")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Visual review batch plan\n\n")
+              summary.write(f"- Selection: **{mode}**\n")
+              summary.write(f"- Candidates dispatched: **{len(ids)}** (maximum 20)\n")
+              if mode == "automatic":
+                  summary.write(f"- Eligible candidates at planning time: **{values.get('eligible_count', 'unknown')}**\n")
+                  summary.write(f"- Remaining after this batch: **{values.get('remaining_eligible', 'unknown')}**\n")
+                  if not ids:
+                      summary.write("\n**No eligible candidates; batch complete.** No review jobs were needed.\n")
+              if ids:
+                  summary.write("\nEach batch is merged and committed before a later batch is started. Leave candidate IDs blank on the next manual dispatch to resume from the committed ledger.\n")
+          PY
+
+  nim_v9_calibration:
+    if: startsWith(inputs.review_run_key, 'nim-calibration-v9-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out public calibration code
+        uses: actions/checkout@v5
+
+      - name: Check out private calibration evidence and inputs
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: testing/nim-visual-calibration
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          path: private-calibration
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install image dependency
+        run: python -m pip install --disable-pip-version-check Pillow==11.1.0
+
+      - name: Run blinded NIM v9 calibration cohort
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHORT: ${{ inputs.review_candidate_ids }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$COHORT" == "lead_finder" ]]; then view_mode=seven; elif [[ "$COHORT" == "local_v6" ]]; then view_mode=four; else echo "Use review_candidate_ids=local_v6 or lead_finder" >&2; exit 2; fi
+          input_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/inputs/$COHORT"
+          output_dir="private-calibration/scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/results/$COHORT/$RUN_ID"
+          python tools/run_nim_calibration_experiment.py \
+            --input-dir "$input_dir" \
+            --output-dir "$output_dir" \
+            --replicates 3 \
+            --view-mode "$view_mode"
+
+      - name: Commit NIM evidence to the private repository
+        if: always()
+        env:
+          COHORT: ${{ inputs.review_candidate_ids }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          output_dir="scores/nim-visual-calibration/2026-12-05/lead_finder_pending/development_v9_lower_views/results/$COHORT/$RUN_ID"
+          if [[ ! -d "private-calibration/$output_dir" ]]; then exit 0; fi
+          cd private-calibration
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$output_dir"
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Save private NIM v9 $COHORT calibration results"
+          git push origin testing/nim-visual-calibration
+
+  review_site:
+    needs: plan
+    if: needs.plan.outputs.selected_count != '0'
+    runs-on: ubuntu-24.04
+    # Three required replicates may each use up to three isolated sessions.
+    # Allow the bounded retry budget to finish instead of canceling mid-scorecard.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --user root
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Check out ChatGPT scoring ledger branch
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: git-chatgpt
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-scoring
+
+      - name: Install pinned Python dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m playwright install chromium
+          mkdir -p artifacts/chatgpt-visual-review tmp
+          rm -rf tmp/chatgpt-visual-review-profile
+
+      - name: Download lead-hunt artifact for this candidate
+        id: source_artifact
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: lead-hunt-${{ needs.plan.outputs.run_key }}-${{ needs.plan.outputs.source_run_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.source_run_id }}
+          path: artifacts/lead-hunt-source/runs/${{ needs.plan.outputs.run_key }}
+
+      - name: Recapture desktop and mobile pages after an uncertain assessment
+        id: recapture
+        if: matrix.recapture_screenshots == true && inputs.local_capture_dir == ''
+        continue-on-error: true
+        shell: bash
+        env:
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+        run: |
+          ARTIFACT_RUN_DIR="artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY"
+          RECAPTURE_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/recaptured"
+          mkdir -p "$RECAPTURE_DIR"
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            python tools/recapture_visual_review_screenshots.py \
+              --run-dir "$ARTIFACT_RUN_DIR" \
+              --candidate-id "$REVIEW_CANDIDATE_ID" \
+              --output-dir "$RECAPTURE_DIR" \
+              > "$RECAPTURE_DIR/recapture.log" 2>&1
+
+      - name: Prepare this candidate's four desktop/mobile top and mid screenshots
+        id: prepare
+        continue-on-error: true
+        shell: bash
+        env:
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
+          RECAPTURE_OUTCOME: ${{ steps.recapture.outcome }}
+          LOCAL_CAPTURE_DIR: ${{ inputs.local_capture_dir }}
+        run: |
+          ARTIFACT_RUN_DIR="artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY"
+          if [[ ! -f "$ARTIFACT_RUN_DIR/CANDIDATE_LEDGER.jsonl" ]]; then
+            echo "Lead-hunt artifact is unavailable or expired; checked-out repository screenshots are not used as a fallback." >&2
+            exit 1
+          fi
+          prepare_args=()
+          RECAPTURE_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/recaptured"
+          if [[ -n "$LOCAL_CAPTURE_DIR" ]]; then
+            if [[ ! "$LOCAL_CAPTURE_DIR" =~ ^[A-Za-z0-9._/-]+$ || "$LOCAL_CAPTURE_DIR" == /* || "$LOCAL_CAPTURE_DIR" == *..* ]]; then
+              echo "local_capture_dir must be a safe repository-relative path" >&2
+              exit 1
+            fi
+            mkdir -p "$RECAPTURE_DIR"
+            cp "$LOCAL_CAPTURE_DIR/desktop_top.png" "$LOCAL_CAPTURE_DIR/desktop_mid.png" \
+               "$LOCAL_CAPTURE_DIR/mobile_top.png" "$LOCAL_CAPTURE_DIR/mobile_mid.png" \
+               "$LOCAL_CAPTURE_DIR/recapture-manifest.json" "$RECAPTURE_DIR/"
+            prepare_args+=(--screenshot-override-dir "$RECAPTURE_DIR")
+          elif [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
+            if [[ "$RECAPTURE_OUTCOME" != "success" ]]; then
+              echo "This uncertain-result retry requires fresh screenshots, but recapture did not succeed." >&2
+              exit 1
+            fi
+            prepare_args+=(--screenshot-override-dir "$RECAPTURE_DIR")
+          fi
+          python tools/prepare_chatgpt_visual_review.py \
+            --run-dir "$ARTIFACT_RUN_DIR" \
+            --candidate-id "$REVIEW_CANDIDATE_ID" \
+            --output-dir "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/website-review" \
+            "${prepare_args[@]}"
+
+      - name: Verify the mid screenshots follow real page scrolling
+        id: validate_scroll
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
+        run: |
+          REVIEW_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID"
+          validation_args=(--manifest "$REVIEW_DIR/website-review/input-manifest.json")
+          if [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
+            validation_args+=(--recapture-manifest "$REVIEW_DIR/recaptured/recapture-manifest.json")
+          fi
+          python tools/validate_visual_review_captures.py "${validation_args[@]}" \
+            > "$REVIEW_DIR/scroll-validation.log" 2>&1
+
+      - name: Assess the same validated captures in three fresh ChatGPT sessions
+        id: review
+        if: steps.prepare.outcome == 'success' && steps.validate_scroll.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
+          RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
+          PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+        run: |
+          REVIEW_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID"
+          ATTEMPT_ROOT="$REVIEW_DIR/attempts"
+          mkdir -p "$ATTEMPT_ROOT"
+          restore_args=()
+          if [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
+            restore_args+=(--force-fresh)
+          fi
+          python tools/restore_visual_review_replicates.py \
+            --private-repo private-scoring \
+            --provider ChatGPT \
+            --candidate-context "$REVIEW_DIR/website-review/candidate-context.json" \
+            --source-run-key "$REVIEW_RUN_KEY" \
+            --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+            --capture-directory "$REVIEW_DIR/website-review" \
+            --attempt-root "$ATTEMPT_ROOT" \
+            "${restore_args[@]}"
+
+          update_scoring_ledger() {
+            local replicate="$1"
+            python tools/update_visual_scoring_ledger.py \
+              --private-repo private-scoring \
+              --branch git-chatgpt \
+              --provider ChatGPT \
+              --candidate-context "$REVIEW_DIR/website-review/candidate-context.json" \
+              --capture-directory "$REVIEW_DIR/website-review" \
+              --source-candidate-ledger "private-scoring/runs/$REVIEW_RUN_KEY/CANDIDATE_LEDGER.jsonl" \
+              --result "$ATTEMPT_ROOT/$replicate/review-result.json" \
+              --attempt-status "$ATTEMPT_ROOT/$replicate/attempt-status.json" \
+              --replicate "$replicate" \
+              --source-run-key "$REVIEW_RUN_KEY" \
+              --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+              --review-run-id "$GITHUB_RUN_ID" \
+              --actions-run-url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          }
+
+          MAX_REPLICATE_RETRIES=2
+          for replicate in 1 2 3; do
+            ATTEMPT_DIR="$ATTEMPT_ROOT/$replicate"
+            mkdir -p "$ATTEMPT_DIR/sessions"
+            if [[ -f "$ATTEMPT_DIR/attempt-status.json" ]] && \
+               [[ "$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("status", ""))' "$ATTEMPT_DIR/attempt-status.json")" == "passed" ]]; then
+              echo "Reusing validated replicate $replicate from an earlier workflow run."
+              if ! update_scoring_ledger "$replicate"; then
+                echo "Scoring ledger update failed for reused replicate $replicate; the assessment will continue." >&2
+              fi
+              continue
+            fi
+            terminal_status=""
+            for session_attempt in 1 2 3; do
+              SESSION_DIR="$ATTEMPT_DIR/sessions/$session_attempt"
+              mkdir -p "$SESSION_DIR"
+              review_rc=0
+              xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+              python tools/chatgpt_file_playwright_anonymous_ci.py \
+                --stage-name chatgpt_visual_review_replicate_${replicate}_attempt_${session_attempt} \
+                --input-file "$REVIEW_DIR/website-review/prompt.txt" \
+                --instructions-file "$REVIEW_DIR/website-review/instructions.txt" \
+                --context-file "$REVIEW_DIR/website-review/candidate-context.json" \
+                --output-file "$SESSION_DIR/response.md" \
+                --metadata-output-file "$SESSION_DIR/metadata.json" \
+                --success-screenshot "$SESSION_DIR/chatgpt-response.png" \
+                --error-screenshot "$SESSION_DIR/chatgpt-error.png" \
+                --network-log \
+                --network-log-file "$SESSION_DIR/chatgpt-network.log" \
+                --user-data-dir "tmp/chatgpt-visual-review-profile-$REVIEW_CANDIDATE_ID-${replicate}-${session_attempt}" \
+                --allow-retry \
+                --refresh-before-retry \
+                --wait-seconds 70 \
+                --timeout-ms 120000 \
+                --post-response-wait-seconds 2 \
+                --response-settle-seconds 2 \
+                --max-settle-wait-seconds 30 \
+                --expect-review-score \
+                --image-file "$REVIEW_DIR/website-review/desktop_top.jpg" \
+                --image-file "$REVIEW_DIR/website-review/desktop_mid.jpg" \
+                --image-file "$REVIEW_DIR/website-review/mobile_top.jpg" \
+                --image-file "$REVIEW_DIR/website-review/mobile_mid.jpg" \
+                > "$SESSION_DIR/runner.log" 2>&1 || review_rc=$?
+
+              if [[ "$review_rc" -eq 0 ]]; then
+                python tools/validate_chatgpt_visual_review.py \
+                  --response "$SESSION_DIR/response.md" \
+                  --metadata "$SESSION_DIR/metadata.json" \
+                  --context "$REVIEW_DIR/website-review/candidate-context.json" \
+                  --output "$SESSION_DIR/review-result.json" \
+                  > "$SESSION_DIR/validation.log" 2>&1 || review_rc=$?
+              fi
+
+              python - "$SESSION_DIR" "$review_rc" "$session_attempt" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from tools.visual_review_status import classify_attempt
+          attempt_dir = Path(sys.argv[1])
+          exit_code = int(sys.argv[2])
+          attempt_number = int(sys.argv[3])
+          result_path = attempt_dir / "review-result.json"
+          result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None
+          runner_log_path = attempt_dir / "runner.log"
+          runner_log = runner_log_path.read_text(encoding="utf-8", errors="replace") if runner_log_path.is_file() else ""
+          decision = classify_attempt(
+              source_artifact_available=True,
+              preparation_ok=True,
+              process_exit_code=exit_code,
+              result=result,
+              runner_log_text=runner_log,
+          )
+          decision["attempt"] = attempt_number
+          (attempt_dir / "attempt-status.json").write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8")
+          print(decision["status"])
+          PY
+              terminal_status=$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("status", "retry-needed"))' "$SESSION_DIR/attempt-status.json")
+              for file in response.md metadata.json chatgpt-response.png chatgpt-error.png chatgpt-network.log runner.log validation.log review-result.json; do
+                [[ -f "$SESSION_DIR/$file" ]] && cp "$SESSION_DIR/$file" "$ATTEMPT_DIR/$file"
+              done
+              cp "$SESSION_DIR/attempt-status.json" "$ATTEMPT_DIR/attempt-status.json"
+              if [[ "$terminal_status" == "passed" ]]; then
+                break
+              fi
+              retryable=$(python -c 'import json,sys; print("true" if json.load(open(sys.argv[1], encoding="utf-8")).get("retryable") else "false")' "$SESSION_DIR/attempt-status.json")
+              if [[ "$retryable" != "true" || "$session_attempt" -gt "$MAX_REPLICATE_RETRIES" ]]; then
+                break
+              fi
+              echo "Replicate $replicate failed recoverably; starting fresh session retry $((session_attempt + 1))/$((MAX_REPLICATE_RETRIES + 1))."
+            done
+            if ! update_scoring_ledger "$replicate"; then
+              echo "Scoring ledger update failed for replicate $replicate; the assessment will continue and diagnostics remain in the candidate artifact." >&2
+            fi
+          done
+
+          aggregate_rc=0
+          python tools/aggregate_visual_review_replicates.py \
+            --attempt-root "$ATTEMPT_ROOT" \
+            --output "$REVIEW_DIR/website-review/review-result.json" \
+            > "$REVIEW_DIR/replicate-aggregation.json" || aggregate_rc=$?
+
+          python - "$REVIEW_DIR" "$aggregate_rc" <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          review_dir = Path(sys.argv[1])
+          aggregate_rc = int(sys.argv[2])
+          aggregate = json.loads((review_dir / "website-review/review-result.json").read_text(encoding="utf-8"))
+          attempts = []
+          for path in sorted((review_dir / "attempts").glob("*/attempt-status.json"), key=lambda p: int(p.parent.name)):
+              attempts.append(json.loads(path.read_text(encoding="utf-8")))
+          incomplete = [item for item in attempts if item.get("status") != "passed"]
+          retryable = any(item.get("retryable") for item in incomplete)
+          status = "passed" if aggregate_rc == 0 else "retry-needed" if retryable else "failed"
+          envelope = {
+              "candidate_id": review_dir.name,
+              "status": status,
+              "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "failure_class": next((item.get("failure_class") for item in incomplete if item.get("failure_class")), None),
+              "error": aggregate.get("errors") if status != "passed" else None,
+              "replicate_count_required": 3,
+              "aggregate_score": (aggregate.get("review") or {}).get("visual_opportunity_score"),
+              "aggregate_verdict": aggregate.get("site_outcome"),
+              "attempts": attempts,
+          }
+          (review_dir / "review-envelope.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
+          with open(Path(__import__("os").environ["GITHUB_OUTPUT"]), "a", encoding="utf-8") as output:
+              output.write(f"status={envelope['status']}\n")
+          PY
+
+      - name: Run NVIDIA NIM after validated screenshot review
+        id: nim
+        if: steps.prepare.outcome == 'success' && steps.validate_scroll.outcome == 'success'
+        continue-on-error: true
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          SKIP_NIM_ON_HIGH: ${{ inputs.SkipNimOnHigh }}
+        run: |
+          python tools/run_nim_visual_review.py \
+            --run-dir "artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY" \
+            --candidate-id "$REVIEW_CANDIDATE_ID" \
+            --review-dir "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID" \
+            --skip-nim-on-high "$SKIP_NIM_ON_HIGH"
+
+      - name: Save NIM's three replicates to its comparison ledger
+        if: steps.nim.outputs.nim_status == 'completed'
+        continue-on-error: true
+        env:
+          PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          REVIEW_SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          REVIEW_WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          for replicate in 1 2 3; do
+            python tools/update_visual_scoring_ledger.py \
+              --private-repo private-scoring \
+              --branch git-chatgpt \
+              --provider NIM \
+              --candidate-context "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/website-review/candidate-context.json" \
+              --capture-directory "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-screenshots" \
+              --source-candidate-ledger "private-scoring/runs/$REVIEW_RUN_KEY/CANDIDATE_LEDGER.jsonl" \
+              --result "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-replicates/$replicate/review-result.json" \
+              --attempt-status "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/nim-replicates/$replicate/attempt-status.json" \
+              --replicate "$replicate" \
+              --source-run-key "$REVIEW_RUN_KEY" \
+              --source-run-id "$REVIEW_SOURCE_RUN_ID" \
+              --review-run-id "$REVIEW_WORKFLOW_RUN_ID" \
+              --actions-run-url "https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          done
+
+      - name: Write per-candidate terminal status
+        id: envelope
+        if: always()
+        env:
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          SCROLL_VALIDATION_OUTCOME: ${{ steps.validate_scroll.outcome }}
+          REVIEW_OUTCOME: ${{ steps.nim.outputs.status || steps.review.outputs.status || steps.review.outcome }}
+          SOURCE_ARTIFACT_OUTCOME: ${{ steps.source_artifact.outcome }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          candidate_id = os.environ["REVIEW_CANDIDATE_ID"]
+          review_dir = Path("artifacts/chatgpt-visual-review") / candidate_id
+          result_path = review_dir / "website-review" / "review-result.json"
+          result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None
+          review_envelope_path = review_dir / "review-envelope.json"
+          review_envelope = json.loads(review_envelope_path.read_text(encoding="utf-8")) if review_envelope_path.is_file() else None
+          source_available = os.environ.get("SOURCE_ARTIFACT_OUTCOME") == "success"
+          preparation_ok = os.environ.get("PREPARE_OUTCOME") == "success"
+          scroll_validation_ok = os.environ.get("SCROLL_VALIDATION_OUTCOME") == "success"
+          attempts = []
+          for path in sorted((review_dir / "attempts").glob("*/attempt-status.json"), key=lambda p: int(p.parent.name)):
+              attempts.append(json.loads(path.read_text(encoding="utf-8")))
+          if preparation_ok and not scroll_validation_ok:
+              status = "retry-needed"
+              failure_class = "scroll_capture_not_verified"
+              error = "A distinct mid-page view could not be verified after bounded scroll recovery; ChatGPT was not sent duplicate screenshots. One delayed fresh-screenshot retry is warranted."
+          elif isinstance(review_envelope, dict):
+              status = review_envelope.get("status", "retry-needed")
+              failure_class = review_envelope.get("failure_class")
+              error = review_envelope.get("error")
+          else:
+              from tools.visual_review_status import classify_attempt
+              decision = classify_attempt(
+                  source_artifact_available=source_available,
+                  preparation_ok=preparation_ok,
+                  process_exit_code=None,
+                  result=result,
+                  preparation_error="Candidate screenshots could not be prepared from the source artifact.",
+              )
+              status, failure_class, error = decision["status"], decision["failure_class"], decision["error"]
+          envelope = {
+              "candidate_id": candidate_id,
+              "status": status,
+              "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "source_artifact_outcome": os.environ.get("SOURCE_ARTIFACT_OUTCOME"),
+              "prepare_outcome": os.environ.get("PREPARE_OUTCOME"),
+              "review_outcome": os.environ.get("REVIEW_OUTCOME"),
+              "failure_class": failure_class,
+              "attempts": attempts,
+              "error": error,
+              "nim_status": (review_envelope or {}).get("nim_status") if isinstance(review_envelope, dict) else None,
+              "nim_error": (review_envelope or {}).get("nim_error") if isinstance(review_envelope, dict) else None,
+              "nim_reason": (review_envelope or {}).get("nim_reason") if isinstance(review_envelope, dict) else None,
+          }
+          review_dir.mkdir(parents=True, exist_ok=True)
+          (review_dir / "review-envelope.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"status={envelope['status']}\n")
+          PY
+
+      - name: Upload candidate review and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: visual-review-${{ github.run_id }}-${{ matrix.candidate_id }}
+          path: artifacts/chatgpt-visual-review/${{ matrix.candidate_id }}/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report this candidate review outcome
+        if: always() && steps.envelope.outputs.status != 'passed'
+        env:
+          REVIEW_STATUS: ${{ steps.envelope.outputs.status }}
+          REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
+        run: echo "Candidate $REVIEW_CANDIDATE_ID ended with status $REVIEW_STATUS; its diagnostics and status are saved in the candidate artifact."
+
+  merge_reviews:
+    needs: [plan, review_site]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.selected_count != '0'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the target branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Check out private operations data
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: git-chatgpt
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-results
+
+      - name: Check out shared private configuration
+        uses: actions/checkout@v5
+        with:
+          repository: hometownredesignsites/website-lead-hunting-operations
+          ref: main
+          token: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+          persist-credentials: false
+          path: private-config
+
+      - name: Load candidate ledgers from private repository
+        run: python tools/private_results.py copy-in --private-repo private-results --config-repo private-config
+
+      - name: Download per-candidate review artifacts
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: visual-review-${{ github.run_id }}-*
+          path: artifacts/visual-review-results
+          merge-multiple: false
+
+      - name: Merge scores and attempts into candidate records
+        id: merge
+        continue-on-error: true
+        env:
+          RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          CANDIDATE_IDS: ${{ needs.plan.outputs.candidate_ids }}
+          SOURCE_RUN_ID: ${{ needs.plan.outputs.source_run_id }}
+          REVIEW_RUN_ID: ${{ github.run_id }}
+          AUTOMATIC_RETRY_ROUND: ${{ needs.plan.outputs.retry_round }}
+          RETRY_REQUEST_ID: ${{ needs.plan.outputs.retry_request_id }}
+          CITY_CAMPAIGN_KEY: ${{ needs.plan.outputs.city_campaign_key }}
+        run: |
+          python tools/merge_chatgpt_visual_reviews.py \
+            --ledger "runs/$RUN_KEY/CANDIDATE_LEDGER.jsonl" \
+            --results-dir artifacts/visual-review-results \
+            --candidate-ids "$CANDIDATE_IDS" \
+            --source-run-id "$SOURCE_RUN_ID" \
+            --review-run-id "$REVIEW_RUN_ID" \
+            --automatic-retry-round "$AUTOMATIC_RETRY_ROUND" \
+            --retry-request-id "$RETRY_REQUEST_ID" \
+            --city-campaign-key "$CITY_CAMPAIGN_KEY" \
+            --output "runs/$RUN_KEY/CHATGPT_VISUAL_REVIEW_BATCH.json"
+
+      - name: Refresh validated run summary
+        if: always()
+        env:
+          RUN_KEY: ${{ needs.plan.outputs.run_key }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          run_dir = Path("runs") / os.environ["RUN_KEY"]
+          manifest_path = run_dir / "RUN_MANIFEST.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+          if manifest.get("run_type") in {"human_high_calibration_capture", "human_review_calibration_capture"}:
+              message = "Calibration screenshot cohort: lead-hunt run validation is not applicable."
+              print(message)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write("\n" + message + "\n")
+          else:
+              subprocess.run(["python", "tools/validate_run.py", "--run-dir", str(run_dir), "--write-summary"], check=True)
+          PY
+
+      - name: Refresh high and medium candidate export
+        if: always()
+        env:
+          RUN_KEY: ${{ needs.plan.outputs.run_key }}
+        run: |
+          if [[ -f "runs/$RUN_KEY/CANDIDATE_LEDGER.jsonl" ]]; then
+            python tools/export_high_medium_candidates.py --run-dir "runs/$RUN_KEY"
+          fi
+
+      - name: Write partial-results report
+        if: always()
+        env:
+          RUN_KEY: ${{ needs.plan.outputs.run_key }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          summary_path = Path("runs") / os.environ["RUN_KEY"] / "CHATGPT_VISUAL_REVIEW_BATCH.json"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+              report.write("\n## Visual review results\n\n")
+              if not summary_path.is_file():
+                  report.write("The batch merge did not produce a durable results summary. Check the merge job diagnostics.\n")
+                  raise SystemExit(0)
+              data = json.loads(summary_path.read_text(encoding="utf-8"))
+              statuses = data.get("statuses", {})
+              passed = int(statuses.get("passed", 0))
+              retry = int(statuses.get("retry-needed", 0))
+              failed = int(statuses.get("failed", 0))
+              total = int(data.get("total", passed + retry + failed))
+              executions = data.get("execution_statuses", {})
+              validations = data.get("scorecard_validation_statuses", {})
+              report.write(f"**Review execution:** {int(executions.get('completed', 0))}/{total} completed · {int(executions.get('incomplete', 0))} incomplete\n\n")
+              report.write(f"**Scorecard validation:** {int(validations.get('valid', 0))} valid · {int(validations.get('invalid', 0))} invalid\n\n")
+              report.write(f"**Retry state:** {passed} resolved · {retry} retry-needed · {failed} failed\n\n")
+              outcomes = data.get("site_outcomes", {})
+              report.write("**Site outcomes:** " + " · ".join(
+                  f"{label.title()}: {int(outcomes.get(label, 0))}"
+                  for label in ("high", "medium", "pass", "uncertain")
+              ) + "\n\n")
+              report.write("Execution records whether ChatGPT returned a review. Scorecard validation records whether its evidence passed validation. Site outcome is the separate rating derived by Python; retry state independently records whether another attempt is needed. Candidate-level outcomes are authoritative in the ledger.\n\n")
+              report.write("| Retry state | Count | Candidate IDs |\n|---|---:|---|\n")
+              for status in ("passed", "retry-needed", "failed"):
+                  ids = data.get("candidate_ids_by_status", {}).get(status, [])
+                  label = "resolved" if status == "passed" else status
+                  report.write(f"| {label} | {statuses.get(status, 0)} | {', '.join(ids) if ids else '—'} |\n")
+          PY
+
+      - name: Commit durable scorecards and run summary to private repository
+        if: always()
+        shell: bash
+        env:
+          RUN_KEY: ${{ needs.plan.outputs.run_key }}
+          PRIVATE_RESULTS_TOKEN: ${{ secrets.PRIVATE_RESULTS_TOKEN }}
+        run: |
+          python tools/private_results.py commit-run --private-repo private-results \
+            --run-key "$RUN_KEY" --message "Save ChatGPT visual reviews: $RUN_KEY"
+
+      - name: Report candidate job interruptions
+        if: always() && needs.review_site.result != 'success'
+        run: echo "One or more candidate jobs did not complete normally. Their missing results are recorded as retry-needed; see the run summary and per-candidate artifacts."
+
+      - name: Fail if the review merge could not be written
+        if: always() && steps.merge.outcome != 'success'
+        run: |
+          echo "The review results could not be merged into the candidate ledger. See the merge step diagnostics."
+          exit 1
+
+  notify_city_campaign:
+    needs: [plan, review_site, merge_reviews]
+    if: always() && inputs.city_campaign_key != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch city campaign checkpoint after visual review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_REF: ${{ github.ref_name }}
+          CITY_CAMPAIGN_KEY: ${{ inputs.city_campaign_key }}
+          CHILD_RUN_ID: ${{ github.run_id }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SELECTED_COUNT: ${{ needs.plan.outputs.selected_count }}
+          MERGE_RESULT: ${{ needs.merge_reviews.result }}
+        run: |
+          child_conclusion=success
+          if [[ "$PLAN_RESULT" != "success" ]] || \
+             [[ "$SELECTED_COUNT" != "0" && "$MERGE_RESULT" != "success" ]]; then
+            child_conclusion=failure
+          fi
+          payload=$(jq -n \
+            --arg ref "$TARGET_REF" \
+            --arg campaign_key "$CITY_CAMPAIGN_KEY" \
+            --arg child_run_id "$CHILD_RUN_ID" \
+            --arg child_conclusion "$child_conclusion" \
+            '{ref:$ref,inputs:{mode:"after-visual-review",campaign_key:$campaign_key,child_run_id:$child_run_id,child_conclusion:$child_conclusion}}')
+          for attempt in 1 2 3; do
+            if curl --fail --silent --show-error \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/city-upload-campaign.yml/dispatches" \
+              --data "$payload"; then
+              echo "City campaign notified for visual-review run $CHILD_RUN_ID."
+              exit 0
+            fi
+            echo "City campaign callback attempt $attempt failed." >&2
+            sleep 5
+          done
+          echo "City campaign callback could not be dispatched after three attempts." >&2
+          exit 1
