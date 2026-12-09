@@ -168,6 +168,16 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
         "--run-dir", str(run_dir), "--candidate-id", candidate_id, "--output-dir", str(fresh_dir),
     ], "NIM desktop/mobile recapture")
 
+    nav_probe_dir = review_dir / "nim-mobile-navigation"
+    run_capture([
+        sys.executable, str(Path(__file__).with_name("capture_mobile_navigation.py")),
+        "--url", str(candidate.get("final_url") or candidate.get("canonical_url") or ""),
+        "--output-dir", str(nav_probe_dir),
+    ], "NIM mobile navigation probe")
+    mobile_navigation_audit = json.loads(
+        (nav_probe_dir / "mobile-navigation-audit.json").read_text(encoding="utf-8")
+    )
+
     probe_root = review_dir / "nim-scroll-probe"
     probe_candidate_dir = probe_root / candidate_id
     probe_candidate_dir.mkdir(parents=True, exist_ok=True)
@@ -217,6 +227,28 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                                       "height": 900 if viewport == "desktop" else 844},
                 "crop": "fresh browser viewport screenshot after verified scrolling",
             })
+    nav_capture = nav_probe_dir / "mobile_navigation_open.png"
+    if nav_capture.is_file():
+        from PIL import Image, ImageDraw, ImageFont
+        mobile_top_path = screenshots_dir / "mobile_top.jpg"
+        try:
+            label_font = ImageFont.truetype("DejaVuSans.ttf", 22)
+        except OSError:
+            label_font = ImageFont.load_default()
+        with Image.open(mobile_top_path) as initial, Image.open(nav_capture) as opened:
+            initial_rgb, opened_rgb = initial.convert("RGB"), opened.convert("RGB")
+            height = max(initial_rgb.height, opened_rgb.height)
+            comparison = Image.new("RGB", (initial_rgb.width + opened_rgb.width, height + 38), "#16202a")
+            draw = ImageDraw.Draw(comparison)
+            draw.text((10, 8), "MOBILE TOP · CLOSED", fill="white", font=label_font)
+            draw.text((initial_rgb.width + 10, 8), "MOBILE MENU · OPENED", fill="white", font=label_font)
+            comparison.paste(initial_rgb, (0, 38))
+            comparison.paste(opened_rgb, (initial_rgb.width, 38))
+            comparison.save(mobile_top_path, format="JPEG", quality=90, optimize=True)
+        for item in images:
+            if item.get("view") == "top" and item.get("viewport") == "mobile":
+                item["source_dimensions"] = {"width": comparison.width, "height": comparison.height}
+                item["crop"] = "labeled side-by-side mobile top and safely opened navigation comparison"
     scroll_image = probe_candidate_dir / "desktop_scroll.jpg"
     if not scroll_image.is_file():
         raise FileNotFoundError("NIM desktop_scroll screenshot was not captured.")
@@ -286,8 +318,9 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                            "source_dimensions": {"width": detail.width, "height": detail.height},
                            "scrollable_height_px": int((bottom_capture.get("scroll_validation") or {}).get("scrollable_range_px") or 0),
                            "crop": "2x enlarged lower half of the verified bottom viewport for text-legibility review"})
-    manifest = {"method_version": "visual-only-v9.22", "images": images,
+    manifest = {"method_version": "visual-only-v9.23", "images": images,
                 "recapture_manifest": fresh_manifest,
+                "mobile_navigation_audit": mobile_navigation_audit,
                 "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture"),
                 "scroll_sequence": probe_manifest.get("scroll_sequence")}
     (screenshots_dir / "input-manifest.json").write_text(
@@ -457,8 +490,6 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         # images remain a scored visual defect and require source-backed audit evidence.
         audit_factors = {
             "broken_images": broken_image_audit_factor(candidate),
-            "interactions": {"state": "not_applicable", "severity": None, "source": "script_audit",
-                             "evidence": "No safe interaction audit was used for this NIM calibration assessment."},
         }
         page_flow_context = str(summarize_page_flow(nim_manifest.get("images", [])))
         # Use the same v9 question inventory, deterministic cue scoring, and
@@ -473,6 +504,25 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             "desktop_scroll_sequence", "mobile_scroll_sequence",
             "desktop_bottom_text_detail", "mobile_bottom_text_detail",
         )
+        mobile_navigation_audit = nim_manifest.get("mobile_navigation_audit") or {}
+        if mobile_navigation_audit.get("status") == "confirmed_unusable":
+            audit_factors["interactions"] = {
+                "state": "assessed", "severity": "severe", "source": "script_audit",
+                "evidence": str(mobile_navigation_audit.get("evidence") or
+                                "A safe mobile menu-toggle probe did not expose usable navigation links."),
+            }
+        elif mobile_navigation_audit.get("status") == "menu_opened_with_visible_links":
+            audit_factors["interactions"] = {
+                "state": "assessed", "severity": "none", "source": "script_audit",
+                "evidence": str(mobile_navigation_audit.get("evidence") or
+                                "The mobile menu toggle opened and exposed visible navigation links."),
+            }
+        else:
+            audit_factors["interactions"] = {
+                "state": "not_applicable", "severity": None, "source": "script_audit",
+                "evidence": ("The bounded mobile navigation probe did not establish a menu interaction result: "
+                             + str(mobile_navigation_audit.get("status") or "not assessed") + "."),
+            }
         nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
                                          page_flow_context=page_flow_context)
@@ -483,6 +533,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             nim, nim_manifest,
             str(candidate.get("hero_media", {}).get("status") or "unknown"),
             copyright_footer_signal,
+            mobile_navigation_audit,
         )
         nim["candidate_id"] = candidate_id
         nim["views_used"] = [

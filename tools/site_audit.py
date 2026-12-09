@@ -848,10 +848,10 @@ def _copyright_footer_signal(years: list[int], current_year: int | None = None) 
             "current_year": current_year,
             "stale_copyright_points": (15 if any(current_year - year > 2 for year in displayed_years)
                                        else 5 if any(year < current_year for year in displayed_years) else 0),
-            "nim_stale_copyright_points": (10 if any(current_year - year > 2 for year in displayed_years)
+            "nim_stale_copyright_points": (15 if any(current_year - year > 2 for year in displayed_years)
                                            else 5 if any(year < current_year for year in displayed_years) else 0),
             "counts_as_content_freshness": False,
-            "note": "ChatGPT uses stale_copyright_points; NIM uses nim_stale_copyright_points. Copyright years can be automatically generated and do not prove when page content was updated."}
+            "note": "ChatGPT and NIM each add 15 points for a displayed copyright year more than two years old, or 5 points for a more recent past year. Copyright dates are supporting evidence and do not prove when page content was updated."}
 
 
 async def _smoke_test_controls(page, controls: list[dict]) -> dict:

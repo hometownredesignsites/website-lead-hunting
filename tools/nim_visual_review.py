@@ -112,7 +112,8 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     if missing_evidence:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
     evidence_required_ids = ("low_contrast_text", "bottom_dark_text_legibility",
-                             "navigation_usability_failure", "scroll_navigation_glitch")
+                             "navigation_usability_failure", "scroll_navigation_glitch",
+                             "mobile_menu_layout_failure")
     missing_evidence = [cue_id for cue_id in evidence_required_ids
                         if cue_answers.get(cue_id) == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
     if missing_evidence:
@@ -499,7 +500,9 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             else:
                 factors["interactions"] = {"state": "uncertain", "severity": None,
                     "source": "script_audit", "evidence": "The existing interaction audit was incomplete."}
-        scored = normalize_and_score(factors, audit)
+        scored = normalize_and_score(
+            factors, audit, stale_copyright_points_over_two_years=15
+        )
         if scored.get("errors") or scored.get("score") is None:
             raise ValueError("NIM scorecard is incomplete or uncertain; no fallback to ChatGPT is applied.")
         freshness = (scored.get("factors") or {}).get("design_freshness") or {}

@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.22"
+RESULT_PROTOCOL = "visual-only-v9.23"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -35,7 +35,8 @@ def page_flow_context(manifest: dict) -> str:
 
 
 def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
-                    copyright_footer_signal: dict | None = None) -> dict:
+                    copyright_footer_signal: dict | None = None,
+                    mobile_navigation_audit: dict | None = None) -> dict:
     reps = result.get("replicates") or []
     page_flow = {}
     mid_views = {item.get("viewport"): item for item in manifest.get("images", []) if item.get("view") == "mid"}
@@ -63,6 +64,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
         "navigation_usability_failure": sum((r.get("cue_answers") or {}).get("navigation_usability_failure") == "yes" for r in reps),
         "scroll_navigation_glitch": sum((r.get("cue_answers") or {}).get("scroll_navigation_glitch") == "yes" for r in reps),
         "image_text_obstruction": sum((r.get("cue_answers") or {}).get("image_text_obstruction") == "yes" for r in reps),
+        "mobile_menu_layout_failure": sum((r.get("cue_answers") or {}).get("mobile_menu_layout_failure") == "yes" for r in reps),
         "dated_type_spacing": sum(
             (r.get("cue_answers") or {}).get("dated_type_spacing_desktop") == "yes"
             or (r.get("cue_answers") or {}).get("dated_type_spacing_mobile") == "yes" for r in reps),
@@ -123,6 +125,12 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
         high.append("repeated severe mobile responsive failure")
     if counts["navigation_usability_failure"] >= 2 or counts["scroll_navigation_glitch"] >= 2:
         high.append("repeated visibly broken navigation blocks access to or reading of page sections")
+    mobile_navigation = mobile_navigation_audit if isinstance(mobile_navigation_audit, dict) else {}
+    mobile_navigation_status = str(mobile_navigation.get("status") or "not_assessed")
+    if mobile_navigation_status == "confirmed_unusable":
+        high.append("mobile navigation toggle failed a safe tap probe and exposed no usable navigation links")
+    if counts["mobile_menu_layout_failure"] >= 2:
+        high.append("multiple NIM replicates confirm the opened mobile navigation is visually unusable")
     if (counts["mobile_horizontal_clipping"] >= 2
             and counts["dated_type_spacing"] >= 2
             and counts["multiple_areas_dated"] >= 2):
@@ -185,7 +193,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.22",
+        "version": "visual-only-v9.23",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
         "design_freshness_severe_replicates": severe_freshness_replicates,
@@ -195,6 +203,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
             "supports_design_high_floor": corroborated_severe_dated_design,
             "counts_as_standalone_score": False,
         },
+        "mobile_navigation_probe": mobile_navigation,
         "hero_media_status_for_page_flow": hero_media_status,
         "page_flow": page_flow,
         "mobile_page_viewports": round(mobile_page_viewports, 1),
@@ -221,6 +230,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
             "placeholder_severity": placeholder,
             "service_card_density": service_card_density,
             "dated_service_icon_grid": dated_service_icon_grid,
+            "mobile_menu_layout_failure_replicates": counts["mobile_menu_layout_failure"],
         },
         "sticky_navigation_overlap_measured": sticky_overlap_measured,
         "sticky_content_overlap_count": sticky_overlap_count,
