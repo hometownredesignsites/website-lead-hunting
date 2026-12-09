@@ -318,7 +318,7 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
                            "source_dimensions": {"width": detail.width, "height": detail.height},
                            "scrollable_height_px": int((bottom_capture.get("scroll_validation") or {}).get("scrollable_range_px") or 0),
                            "crop": "2x enlarged lower half of the verified bottom viewport for text-legibility review"})
-    manifest = {"method_version": "visual-only-v9.23", "images": images,
+    manifest = {"method_version": "visual-only-v9.24", "images": images,
                 "recapture_manifest": fresh_manifest,
                 "mobile_navigation_audit": mobile_navigation_audit,
                 "desktop_scroll_capture": probe_manifest.get("desktop_scroll_capture"),

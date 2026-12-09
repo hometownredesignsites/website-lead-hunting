@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.23"
+RESULT_PROTOCOL = "visual-only-v9.24"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -63,6 +63,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
         "low_contrast_text": sum((r.get("cue_answers") or {}).get("low_contrast_text") == "yes" for r in reps),
         "navigation_usability_failure": sum((r.get("cue_answers") or {}).get("navigation_usability_failure") == "yes" for r in reps),
         "scroll_navigation_glitch": sum((r.get("cue_answers") or {}).get("scroll_navigation_glitch") == "yes" for r in reps),
+        "mobile_navigation_clipped": sum((r.get("cue_answers") or {}).get("mobile_navigation_clipped") == "yes" for r in reps),
         "image_text_obstruction": sum((r.get("cue_answers") or {}).get("image_text_obstruction") == "yes" for r in reps),
         "mobile_menu_layout_failure": sum((r.get("cue_answers") or {}).get("mobile_menu_layout_failure") == "yes" for r in reps),
         "dated_type_spacing": sum(
@@ -125,6 +126,8 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
         high.append("repeated severe mobile responsive failure")
     if counts["navigation_usability_failure"] >= 2 or counts["scroll_navigation_glitch"] >= 2:
         high.append("repeated visibly broken navigation blocks access to or reading of page sections")
+    if counts["mobile_navigation_clipped"] >= 2:
+        high.append("multiple NIM replicates confirm primary mobile navigation links are clipped or unreachable")
     mobile_navigation = mobile_navigation_audit if isinstance(mobile_navigation_audit, dict) else {}
     mobile_navigation_status = str(mobile_navigation.get("status") or "not_assessed")
     if mobile_navigation_status == "confirmed_unusable":
@@ -193,7 +196,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.23",
+        "version": "visual-only-v9.24",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
         "design_freshness_severe_replicates": severe_freshness_replicates,

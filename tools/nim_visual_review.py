@@ -10,6 +10,8 @@ import os
 import statistics
 import time
 import uuid
+import re
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -113,11 +115,18 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
     evidence_required_ids = ("low_contrast_text", "bottom_dark_text_legibility",
                              "navigation_usability_failure", "scroll_navigation_glitch",
-                             "mobile_menu_layout_failure")
+                             "mobile_navigation_clipped", "mobile_menu_layout_failure",
+                             "outdated_copyright_footer_visual")
     missing_evidence = [cue_id for cue_id in evidence_required_ids
                         if cue_answers.get(cue_id) == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
     if missing_evidence:
         raise ValueError("NVIDIA NIM omitted evidence for major usability cues: " + ", ".join(missing_evidence))
+    copyright_evidence = str(cue_evidence.get("outdated_copyright_footer_visual") or "")
+    copyright_year_matches = [int(value) for value in re.findall(r"\b(?:19|20)\d{2}\b", copyright_evidence)]
+    current_year = datetime.now().year
+    if (cue_answers.get("outdated_copyright_footer_visual") == "yes"
+            and not any(0 < year <= current_year - 2 for year in copyright_year_matches)):
+        raise ValueError("NVIDIA NIM marked an outdated screenshot copyright yes without citing an exact year at least three years old.")
     justification = str(parsed.get("design_freshness_justification") or "").strip()
     factor_severities, desktop_severity, mobile_severity = cue_factor_severities(cue_answers)
     desktop_ids = [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_desktop"]]
@@ -377,6 +386,7 @@ def request_nim_service_card_density(api_key: str, state: dict, assets: dict) ->
 
 def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: int = 3,
              audit_factor_assessments: dict | None = None, page_flow_context: str = "not available") -> dict:
+    current_year = datetime.now().year
     refs, assets = {}, {}
     prepared_bytes = 0
     for name in SCREEN_NAMES:
@@ -438,6 +448,8 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                 time.sleep(delay)
         if response is None:
             raise last_error or RuntimeError("NVIDIA NIM did not produce a cue assessment.")
+        cue_answers = response.get("cue_answers") or {}
+        cue_evidence = response.get("cue_evidence") or {}
         answers = response.get("answers") or {}
         factors = {}
         for factor in VISUAL_FACTORS:
@@ -500,8 +512,29 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             else:
                 factors["interactions"] = {"state": "uncertain", "severity": None,
                     "source": "script_audit", "evidence": "The existing interaction audit was incomplete."}
+        replicate_audit = dict(audit)
+        script_footer = (audit.get("copyright_footer_signal") or {})
+        visual_footer_year = None
+        if cue_answers.get("outdated_copyright_footer_visual") == "yes":
+            cited_years = [int(value) for value in re.findall(
+                r"\b(?:19|20)\d{2}\b", str(cue_evidence.get("outdated_copyright_footer_visual") or "")
+            )]
+            visual_footer_year = next((year for year in cited_years if year <= current_year - 3), None)
+        if visual_footer_year is not None:
+            merged_years = sorted(set(
+                year for year in (script_footer.get("displayed_years") or [])
+                if isinstance(year, int) and not isinstance(year, bool)
+            ) | {visual_footer_year})
+            replicate_audit["copyright_footer_signal"] = {
+                **script_footer,
+                "status": "screenshot_confirmed" if script_footer.get("status") in {None, "not_run"} else script_footer.get("status"),
+                "current_year": int(script_footer.get("current_year") or current_year),
+                "displayed_years": merged_years,
+                "older_years": sorted(year for year in merged_years if current_year - year > 2),
+                "visual_evidence": str(cue_evidence.get("outdated_copyright_footer_visual") or ""),
+            }
         scored = normalize_and_score(
-            factors, audit, stale_copyright_points_over_two_years=15
+            factors, replicate_audit, stale_copyright_points_over_two_years=15
         )
         if scored.get("errors") or scored.get("score") is None:
             raise ValueError("NIM scorecard is incomplete or uncertain; no fallback to ChatGPT is applied.")
