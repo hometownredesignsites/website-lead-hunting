@@ -44,6 +44,10 @@ NIM captures eight ordered scroll-sequence screenshots (four each for desktop an
 
 The prior score mapping allowed a replicate to call design freshness severe (50 points) while a 0/50/50 mean still landed at Pass. The High floor now applies only when at least one NIM replicate rates design freshness severe, a second replicate rates it moderate or severe, and the independent site audit detects an old copyright footer year. The footer date corroborates the dated-design finding but does not score by itself. The result retains the raw replicate scores, records the two replicate counts and footer years, and reports the applied High-floor reason separately.
 
+### v9.22 pervasive dated visual identity floor
+
+ChatGPT and NIM aggregation apply a High floor of 75 when at least two of three independent replicates each identify three distinct dated visual-pattern families across at least two major page areas. The evidence records the patterns and named areas. Repeated descriptions of one pattern do not count as distinct cues, and a strong hero image does not cancel a pervasive dated visual identity.
+
 ### Shared major-cue checklist for ChatGPT and NIM
 
 ChatGPT receives only four screenshots (desktop/mobile top and mid), so its checklist must be judged strictly from those views. NIM may use its additional lower/bottom views, but both prompts should use the same cue meanings:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import statistics
+import re
 from typing import Any
 
 
@@ -38,6 +39,116 @@ _GENERIC_ONLY = (
     "outdated design", "not modern", "poor design",
 )
 _DATEDNESS_MARKERS = ("dated", "outdated", "old-fashioned", "old fashioned", "visibly old")
+
+# A dated identity floor requires distinct visual pattern families, not several
+# synonyms for one detail. The inventory is intentionally separate from the
+# factor-point taxonomy: it is a cross-replicate confirmation cue.
+_DATED_VISUAL_PATTERN_FAMILIES = {
+    "gradient_gloss_3d": ("gradient", "gloss", "bevel", "emboss", "3d effect", "3d styling"),
+    "dated_branding_graphics": ("dated logo", "older logo", "old logo", "illustrated logo",
+                                "dated graphics", "outdated graphics", "clip-art", "clipart"),
+    "legacy_color_blocking": ("bright yellow", "orange navigation", "legacy palette",
+                              "saturated color blocking", "saturated palette", "clashing colors",
+                              "high-contrast color blocks", "loud color blocks"),
+    "traditional_typography": ("traditional/decorative typography", "traditional serif", "serif-heavy", "serif typography",
+                               "traditional typography", "old-fashioned typography",
+                               "dated typography", "decorative typography"),
+    "dated_navigation_controls": ("dated navigation", "outdated navigation", "old-fashioned navigation",
+                                  "outdated controls", "dated controls", "beveled controls",
+                                  "heavily styled navigation"),
+    "dated_dividers_gallery": ("dated dividers/gallery styling", "dotted divider", "dotted column",
+                               "dated gallery", "framed gallery", "bordered gallery",
+                               "ornamental divider", "dated borders"),
+    "rigid_legacy_layout": ("fixed-width", "fixed width", "rigid columns", "outdated multi-column",
+                            "rigid/legacy layout", "old-fashioned structure", "boxed layout"),
+}
+_DATED_VISUAL_AREAS = {
+    "header_navigation": ("header/navigation", "header", "masthead", "navigation", "logo", "desktop_top", "mobile_top"),
+    "hero": ("hero", "banner"),
+    "main_content": ("main content", "page body", "desktop_mid", "mobile_mid", "content presentation"),
+    "gallery_portfolio": ("gallery/portfolio", "gallery", "portfolio", "project gallery"),
+    "services": ("services", "service section", "service cards"),
+    "footer_contact": ("footer/contact", "footer", "contact section"),
+}
+
+
+def _dated_inventory_section(text: str, label: str) -> str | None:
+    match = re.search(
+        rf"\b{re.escape(label)}\s*:\s*(.*?)(?=\s*;\s*(?:major areas|source\s*=)|$)",
+        text, flags=re.IGNORECASE | re.DOTALL,
+    )
+    return match.group(1).strip(" []\t\r\n") if match else None
+
+
+def _dated_identity_evidence(review: dict[str, Any]) -> dict[str, Any]:
+    factors = review.get("factor_assessments") or review.get("factors") or {}
+    factor = factors.get("design_freshness") or {}
+    evidence = str(factor.get("evidence") or "")
+    normalized = " ".join(evidence.casefold().split())
+    patterns_section = _dated_inventory_section(evidence, "dated patterns")
+    areas_section = _dated_inventory_section(evidence, "major areas")
+    pattern_source = patterns_section if patterns_section is not None else normalized
+    area_source = areas_section if areas_section is not None else normalized
+    patterns = sorted(
+        family for family, aliases in _DATED_VISUAL_PATTERN_FAMILIES.items()
+        if any(alias in pattern_source for alias in aliases)
+    )
+    if areas_section is not None:
+        areas = sorted(
+            area for area, aliases in _DATED_VISUAL_AREAS.items()
+            if any(alias in area_source for alias in aliases)
+        )
+    else:
+        areas = []
+        # Legacy reviews cite viewport images rather than the newer named-area
+        # inventory. A top and a mid capture count as two areas; a screenshot
+        # and the section name within that same screenshot do not count twice.
+        has_top = any(name in normalized for name in ("desktop_top", "mobile_top"))
+        has_mid = any(name in normalized for name in ("desktop_mid", "mobile_mid"))
+        if has_top:
+            areas.append("above_fold")
+        if has_mid:
+            areas.append("mid_page")
+        if not areas:
+            areas.extend(
+                area for area, aliases in _DATED_VISUAL_AREAS.items()
+                if any(alias in area_source for alias in aliases
+                       if alias not in {"desktop_top", "mobile_top", "desktop_mid", "mobile_mid"})
+            )
+        areas = sorted(set(areas))
+    explicit_inventory = patterns_section is not None and areas_section is not None
+    datedness_confirmed = any(marker in normalized for marker in _DATEDNESS_MARKERS)
+    qualifies = (
+        factor.get("state") == "assessed"
+        and len(patterns) >= 3
+        and len(areas) >= 2
+        and (explicit_inventory or datedness_confirmed)
+    )
+    return {
+        "qualifies": qualifies,
+        "distinct_pattern_families": patterns,
+        "major_areas": areas,
+        "pattern_count": len(patterns),
+        "area_count": len(areas),
+        "explicit_inventory": explicit_inventory,
+    }
+
+
+def pervasive_dated_identity_summary(reviews: list[dict[str, Any]]) -> dict[str, Any]:
+    """Require the specified dated-identity evidence in at least two of three reviews."""
+    per_replicate = [_dated_identity_evidence(review) for review in reviews]
+    qualifying = [index for index, item in enumerate(per_replicate, start=1) if item["qualifies"]]
+    applied = len(reviews) == 3 and len(qualifying) >= 2
+    return {
+        "applied": applied,
+        "floor_score": 75,
+        "replicates_required": 3,
+        "replicate_confirmations_required": 2,
+        "pattern_families_required": 3,
+        "major_areas_required": 2,
+        "qualifying_replicates": qualifying,
+        "replicates": per_replicate,
+    }
 
 
 def factor_points_for(review: dict[str, Any]) -> dict[str, int]:
@@ -126,4 +237,12 @@ def choose_aggregate_score(reviews: list[dict[str, Any]]) -> dict[str, Any]:
     scores = [int(review["visual_opportunity_score"]) for review in reviews]
     highest_index = max(range(len(scores)), key=scores.__getitem__)
     evidence_supported = has_specific_scored_factor_evidence(reviews[highest_index])
-    return choose_aggregate_values(scores, evidence_supported)
+    aggregation = choose_aggregate_values(scores, evidence_supported)
+    dated_identity = pervasive_dated_identity_summary(reviews)
+    aggregation["pervasive_dated_identity"] = dated_identity
+    aggregation["pervasive_dated_identity_floor_applied"] = dated_identity["applied"]
+    if dated_identity["applied"]:
+        aggregation["score_before_pervasive_dated_identity_floor"] = aggregation["score"]
+        aggregation["score"] = max(aggregation["score"], dated_identity["floor_score"])
+        aggregation["method"] += "+pervasive_dated_identity_high_floor"
+    return aggregation

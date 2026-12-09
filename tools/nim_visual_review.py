@@ -28,7 +28,7 @@ API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 VISUAL_FACTORS = {
     "hero_imagery": "Judge whether relevant, compelling first-view imagery supports the business and its main message. Consider both desktop_top and mobile_top; do not infer missing media from a blank or partially loaded capture.",
     "image_quality": "Judge only visible blur, pixelation, stretching, poor crops, or repeated weak imagery. Do not infer quality from filenames or dimensions.",
-    "design_freshness": ("Assess the whole visible design and whether it feels current and professionally composed. Strong branding or imagery does not cancel concrete usability or dated-design problems. Concrete dated cues can include cramped fixed-width content with wasted margins, dense text, small controls, dated graphics, or old-fashioned structure, but require at least two clearly visible cues across at least two prominent areas for moderate. Severe requires multiple pervasive dated cues materially harming credibility or use. A coherent contemporary layout with clear hierarchy, considered spacing/type, responsive navigation, and polished components is none even if the palette is dark, minimal, or distinctive. Do not call modern full-width sections, dark themes, or broad margins dated by themselves. Name screenshot areas and user impact; preference alone is not a defect."),
+    "design_freshness": ("Assess the whole visible design and whether it feels current and professionally composed. Strong branding or imagery does not cancel concrete usability or dated-design problems. Concrete dated cues can include cramped fixed-width content with wasted margins, dense text, small controls, dated graphics, or old-fashioned structure, but require clearly visible evidence. For each replicate, include `Dated patterns: <semicolon-separated pattern descriptions>; Major areas: <semicolon-separated areas>` in the design-freshness evidence. Use only these areas: header/navigation, hero, main content, gallery/portfolio, services, footer/contact; use none when no dated identity is visible. Distinct pattern families include gradient/gloss/3D treatment, dated logo/graphics, legacy saturated color blocking, traditional/decorative typography, dated navigation/controls, dated dividers/gallery styling, and rigid/legacy layout. Do not count synonyms, a palette preference, or a type preference alone. A pervasive dated identity is confirmed in a replicate only with at least three distinct pattern families across at least two areas; at least two of the three replicates must confirm it for the aggregate High floor. A coherent contemporary layout with clear hierarchy, considered spacing/type, responsive navigation, and polished components is none even if the palette is dark, minimal, or distinctive. Do not call modern full-width sections, dark themes, or broad margins dated by themselves. Name screenshot areas and user impact; preference alone is not a defect."),
     "readability": "Judge actual legibility at the shown viewports: contrast, text size, long lines, dense paragraphs, and small labels. Count these only when reading, scanning, or tapping is difficult.",
     "layout_mobile": "Judge hierarchy, content density, viewport use, control size, clipping, overlap, and mobile usability. Margins count when paired with constrained or cramped content; whitespace alone does not. Do not treat a suspiciously blank capture as proof of a layout defect.",
 }
@@ -611,6 +611,13 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         "replicates_completed": len(results), "replicate_scores": scores,
         "mean_score": mean, "score": score, "verdict": verdict,
         "replicate_aggregation": aggregation["method"],
+        "pervasive_dated_identity": aggregation.get("pervasive_dated_identity"),
+        "pervasive_dated_identity_floor_applied": aggregation.get(
+            "pervasive_dated_identity_floor_applied", False
+        ),
+        "score_before_pervasive_dated_identity_floor": aggregation.get(
+            "score_before_pervasive_dated_identity_floor", score
+        ),
         "disagreement": aggregation,
         "replicates": results, "supplemental_calibration_cues": supplemental_cues,
         "focused_service_card_density_replicates": focused_card_replicates,

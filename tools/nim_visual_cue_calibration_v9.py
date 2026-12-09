@@ -17,8 +17,8 @@ CUE_QUESTIONS = {
         ("dated_graphics_desktop", "Are there unmistakably old-fashioned graphics such as starburst badges, beveled controls, glossy/3D effects, or ornamental clip-art logos? Do NOT count routine drop shadows, colored photo frames, rounded cards, strong colors, or large headlines by themselves."),
         ("constrained_column_desktop", "Is main content in a narrow constrained column rather than using available desktop viewport width?"),
         ("default_fonts_desktop", "Does typography use default system fonts with no clear heading-to-body hierarchy?"),
-        ("dated_type_spacing_desktop", "Across desktop views, do clear older design patterns appear in at least two prominent areas, such as default system fonts with no hierarchy, cramped fixed-width content, or visibly outdated control treatments? Name both areas and concrete cues. Large bold headlines, wide letter spacing, card layouts, routine shadows, or a distinctive palette alone are not dated cues."),
-        ("multiple_areas_dated_desktop", "Do dated design cues appear across two or more prominent page areas (header, mid-section, footer)?"),
+        ("dated_type_spacing_desktop", "Across desktop views, are at least three distinct dated pattern families visible across two or more major page areas? If yes, cite each distinct pattern and use the exact tags `Dated patterns: <pattern 1>; <pattern 2>; <pattern 3>; Major areas: <area 1>; <area 2>`. Pattern families may include gradient/gloss/3D treatment, dated logo/graphics, legacy saturated color blocking, traditional/decorative typography, dated navigation/controls, dated dividers/gallery styling, or rigid/legacy layout. Use area names header/navigation, hero, main content, gallery/portfolio, services, footer/contact. Do not count synonyms, routine shadows, card layouts, bold headlines, or a palette/type preference alone."),
+        ("multiple_areas_dated_desktop", "Do three or more distinct dated pattern families appear across at least two major page areas? If yes, identify the patterns and both areas using `Dated patterns: ...; Major areas: ...` evidence tags; do not count synonyms or preferences."),
     ],
     "design_freshness_mobile": [
         ("promo_overlay_mobile", "Is there a hero banner with promotional overlay boxes or discount callouts on mobile?"),
@@ -27,8 +27,8 @@ CUE_QUESTIONS = {
         ("fixed_width_mobile", "Does content appear cramped or fixed-width rather than using full mobile viewport width?"),
         ("dated_graphics_mobile", "Are there unmistakably old-fashioned graphics visible on mobile, such as starburst badges, beveled controls, glossy/3D effects, or ornamental clip-art logos? Do NOT count routine drop shadows, colored photo frames, rounded cards, strong colors, or large headlines by themselves."),
         ("small_controls_mobile", "Are buttons/links too small to tap comfortably on mobile?"),
-        ("dated_type_spacing_mobile", "Across mobile views, do clear older design patterns appear in at least two prominent areas, such as default system fonts with no hierarchy, cramped fixed-width content, or visibly outdated control treatments? Name both areas and concrete cues. Large bold headlines, wide letter spacing, card layouts, routine shadows, or a distinctive palette alone are not dated cues."),
-        ("multiple_areas_dated_mobile", "Do dated design cues appear across two or more prominent page areas on mobile?"),
+        ("dated_type_spacing_mobile", "Across mobile views, are at least three distinct dated pattern families visible across two or more major page areas? If yes, identify each pattern and both areas with `Dated patterns: ...; Major areas: ...` evidence tags. Use the named pattern families and areas in the desktop question; do not count synonyms or preferences."),
+        ("multiple_areas_dated_mobile", "Do three or more distinct dated pattern families appear across at least two major page areas on mobile? If yes, identify the patterns and both areas with `Dated patterns: ...; Major areas: ...` evidence tags."),
     ],
     "readability": [
         ("small_body_text", "Are typical body paragraphs, bullet lists, card descriptions, or labels visibly small enough at the shown viewport size to require close reading?"),

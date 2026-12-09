@@ -91,6 +91,9 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
             f"Score range was {aggregation['range']} (trigger >= {aggregation['threshold_points']}); "
             f"{'used the highest valid, evidence-supported replicate ' + str(aggregation['selected_replicate']) if aggregation['override_applied'] else 'used the arithmetic mean because the maximum-score evidence did not qualify' if aggregation['disagreement_review_required'] else 'used the arithmetic mean'}; rounded half up for means; applied Pass/Medium/High bands afterward."
         )
+        dated_identity = aggregation.get("pervasive_dated_identity") or {}
+        if aggregation.get("pervasive_dated_identity_floor_applied"):
+            method += " Applied the High floor after at least two of three replicates confirmed three dated pattern families across two major areas."
         review.update({
             "visual_opportunity_score": score,
             "visual_verdict": verdict,
@@ -105,6 +108,10 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
             "disagreement_triggered": aggregation["disagreement_triggered"],
             "disagreement_override_applied": aggregation["override_applied"],
             "disagreement_review_required": aggregation["disagreement_review_required"],
+            "pervasive_dated_identity": dated_identity,
+            "pervasive_dated_identity_floor_applied": aggregation.get(
+                "pervasive_dated_identity_floor_applied", False
+            ),
             "replicate_reviews": valid_reviews,
             "score_calibration": {
                 "version": (replicate_calibrations[0].get("version") if replicate_calibrations else None),
@@ -125,6 +132,13 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                     calibration.get("http_only_points", 0) for calibration in replicate_calibrations
                 ),
                 "http_only_transport_status": applied_http_only_status,
+                "pervasive_dated_identity": dated_identity,
+                "pervasive_dated_identity_floor_applied": aggregation.get(
+                    "pervasive_dated_identity_floor_applied", False
+                ),
+                "score_before_pervasive_dated_identity_floor": aggregation.get(
+                    "score_before_pervasive_dated_identity_floor", score
+                ),
                 "replicate_scores": scores,
                 "replicate_score_mean": exact_mean,
                 "disagreement": aggregation,

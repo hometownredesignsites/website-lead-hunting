@@ -15,7 +15,7 @@ import nim_visual_review
 BASE_VIEWS = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 SIX_VIEWS = ("desktop_top", "desktop_mid", "desktop_lower", "mobile_top", "mobile_mid", "mobile_lower")
 SEVEN_VIEWS = SIX_VIEWS + ("desktop_scroll",)
-RESULT_PROTOCOL = "visual-only-v9.21"
+RESULT_PROTOCOL = "visual-only-v9.22"
 
 
 def page_flow_context(manifest: dict) -> str:
@@ -185,7 +185,7 @@ def apply_v9_floors(result: dict, manifest: dict, hero_media_status: str,
     elif low and result["score"] < 50:
         result["score"], result["verdict"] = 50, "medium"
     result["calibration"] = {
-        "version": "visual-only-v9.21",
+        "version": "visual-only-v9.22",
         "score_before_floors": before,
         "cue_yes_replicates": counts,
         "design_freshness_severe_replicates": severe_freshness_replicates,
