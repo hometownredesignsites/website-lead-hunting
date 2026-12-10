@@ -17,7 +17,7 @@ except ImportError:
 
 
 VIEWPORT = {"width": 390, "height": 844}
-TOGGLE_SELECTOR = 'button,[role="button"],summary,a'
+TOGGLE_SELECTOR = 'button,[role="button"],summary'
 
 
 def _valid_public_url(value: str) -> str:
@@ -41,7 +41,7 @@ async def _inspect(page) -> dict:
       const visibleLinks = root => [...root.querySelectorAll('a[href],button,[role="link"]')]
         .filter(visible).map(el => ({text:(el.innerText || el.getAttribute('aria-label') || el.title || '').trim().slice(0,100),
           href:el.getAttribute('href') || '', tag:el.tagName.toLowerCase()})).slice(0,30);
-      const potentialToggles = [...document.querySelectorAll('button,[role="button"],summary,a')]
+      const potentialToggles = [...document.querySelectorAll('button,[role="button"],summary')]
         .filter(visible).map((el, index) => {
           const label = [el.innerText,el.getAttribute('aria-label'),el.title,el.id,el.className,
             el.getAttribute('aria-controls'),el.getAttribute('data-bs-target'),el.getAttribute('data-target')]
@@ -133,16 +133,22 @@ async def capture(url: str, output_dir: Path) -> dict:
                 await page.wait_for_timeout(300)
                 after = await _inspect(page)
                 result["after"] = after
-                await page.screenshot(path=str(output_dir / "mobile_navigation_open.png"),
-                                      full_page=False, animations="disabled", timeout=20000)
                 nav_links_before = len(before.get("visibleNavLinks") or [])
                 nav_links_after = len(after.get("visibleNavLinks") or [])
                 old_expanded = selected.get("expanded")
                 new_toggle = (after.get("toggleCandidates") or [{}])[0]
                 expanded_now = new_toggle.get("expanded")
-                opened = ((old_expanded != expanded_now and expanded_now in {"true", "1"}) or
-                          nav_links_after > nav_links_before)
-                if opened and nav_links_after > 0:
+                page_changed = after.get("url") != before.get("url")
+                opened = (not page_changed and (
+                    (old_expanded != expanded_now and expanded_now in {"true", "1"}) or
+                    nav_links_after > nav_links_before))
+                if page_changed and not opened:
+                    result["status"] = "probe_navigated_away"
+                    result["evidence"] = ("The selected control navigated to another page instead of exposing a mobile menu; "
+                                          "the destination was not used as menu evidence.")
+                elif opened and nav_links_after > 0:
+                    await page.screenshot(path=str(output_dir / "mobile_navigation_open.png"),
+                                          full_page=False, animations="disabled", timeout=20000)
                     result["status"] = "menu_opened_with_visible_links"
                     result["evidence"] = f"Tapping the mobile menu control exposed {nav_links_after} visible navigation link/control(s)."
                 elif nav_links_before == 0 and nav_links_after == 0 and not opened:
@@ -150,6 +156,8 @@ async def capture(url: str, output_dir: Path) -> dict:
                     result["evidence"] = ("Tapping the identified mobile menu control caused no observable expanded state or visible "
                                           "navigation link/control; no usable mobile navigation was available before or after the tap.")
                 elif opened:
+                    await page.screenshot(path=str(output_dir / "mobile_navigation_open.png"),
+                                          full_page=False, animations="disabled", timeout=20000)
                     result["status"] = "menu_opened_without_detectable_links"
                     result["evidence"] = "The mobile control changed state but no visible navigation link/control was detected after opening."
                 else:
