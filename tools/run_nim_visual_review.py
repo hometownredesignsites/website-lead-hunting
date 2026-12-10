@@ -526,7 +526,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             }
         nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
-                                         page_flow_context=page_flow_context)
+                                         page_flow_context=page_flow_context,
+                                         diagnostics_dir=review_dir / "nim-replicate-diagnostics")
         copyright_footer_signal = (
             (review.get("script_audit_evidence") or {}).get("copyright_footer_signal") or {}
         )

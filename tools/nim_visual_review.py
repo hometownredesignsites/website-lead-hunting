@@ -105,6 +105,12 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         if choice not in {"yes", "no", "not_visible"}:
             raise ValueError(f"NVIDIA NIM returned invalid {cue_id} answer.")
         cue_answers[cue_id] = choice
+    missing_positive_evidence = [cue_id for cue_id in all_cue_ids
+                                 if cue_answers[cue_id] == "yes"
+                                 and not str(cue_evidence.get(cue_id) or "").strip()]
+    if missing_positive_evidence:
+        raise ValueError("NVIDIA NIM omitted evidence for positive cues: "
+                         + ", ".join(missing_positive_evidence[:10]))
     freshness_cue_ids = (
         [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_desktop"]]
         + [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_mobile"]]
@@ -170,22 +176,36 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     answers = {}
     for factor in VISUAL_FACTORS:
         factor_cue_ids = factor_cues.get(factor, [])
+        positive_cues = [cue_id for cue_id in factor_cue_ids
+                         if cue_answers.get(cue_id) == "yes"]
         evidence_notes = [str(cue_evidence.get(cue_id) or "").strip()
                           for cue_id in factor_cue_ids
                           if cue_answers.get(cue_id) == "yes" and str(cue_evidence.get(cue_id) or "").strip()]
         unseen_cues = [cue_id for cue_id in factor_cue_ids if cue_answers.get(cue_id) == "not_visible"]
         factor_evidence = "; ".join(evidence_notes[:4])
         if unseen_cues and not evidence_notes:
-            factor_evidence = "not visible in these captures: " + ", ".join(unseen_cues[:6])
+            if positive_cues:
+                factor_evidence = "Positive cue evidence was incomplete; not visible in these captures: " + ", ".join(unseen_cues[:6])
+            else:
+                factor_evidence = "No positive cue was identified in the visible areas; not visible in these captures: " + ", ".join(unseen_cues[:6])
         elif not factor_evidence and factor == "design_freshness":
             factor_evidence = justification or "No dated-design cues were identified in the desktop or mobile views."
         elif not factor_evidence:
             factor_evidence = f"No positive {factor.replace('_', ' ')} cue was identified in the supplied views."
+        elif unseen_cues:
+            factor_evidence += "; additional cues not visible in these captures: " + ", ".join(unseen_cues[:6])
+        factor_choice = ("uncertain" if unseen_cues and not positive_cues
+                         and all(cue_answers.get(cue_id) == "not_visible" for cue_id in factor_cue_ids)
+                         else factor_severities[factor])
         answers[factor] = {
-            "choice": "uncertain" if unseen_cues and not evidence_notes else factor_severities[factor],
+            # Individual NOT_VISIBLE answers remain in cue_answers and in this
+            # evidence. They should not make the whole factor unscorable when
+            # other cues in that factor were visible and explicitly answered NO.
+            # Keep the factor uncertain only when none of its cues were visible.
+            "choice": factor_choice,
             "confidence": None,
             "probabilities": {},
-            "evidence": (f"Cue-based assessment: {'uncertain' if unseen_cues and not evidence_notes else factor_severities[factor]}. {factor_evidence}")[:2000],
+            "evidence": (f"Cue-based assessment: {factor_choice}. {factor_evidence}")[:2000],
         }
     return {
         "model": payload.get("model") or body["model"],
@@ -393,7 +413,8 @@ def request_nim_service_card_density(api_key: str, state: dict, assets: dict) ->
 
 
 def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: int = 3,
-             audit_factor_assessments: dict | None = None, page_flow_context: str = "not available") -> dict:
+             audit_factor_assessments: dict | None = None, page_flow_context: str = "not available",
+             diagnostics_dir: Path | None = None) -> dict:
     current_year = datetime.now().year
     refs, assets = {}, {}
     prepared_bytes = 0
@@ -543,8 +564,30 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                 "visual_evidence": str(cue_evidence.get("outdated_copyright_footer_visual") or ""),
             }
         scored = normalize_and_score(factors, replicate_audit)
+        diagnostic = {
+            "replicate": replicate,
+            "model": response.get("model"),
+            "usage": response.get("usage"),
+            "answers": answers,
+            "cue_answers": response.get("cue_answers"),
+            "cue_evidence": response.get("cue_evidence"),
+            "design_freshness_justification": response.get("design_freshness_justification"),
+            "factors": factors,
+            "scoring": scored,
+        }
+        if diagnostics_dir is not None:
+            diagnostics_dir.mkdir(parents=True, exist_ok=True)
+            diagnostic_path = diagnostics_dir / f"replicate-{replicate}.json"
+            diagnostic_path.write_text(json.dumps(diagnostic, ensure_ascii=False, indent=2) + "\n",
+                                        encoding="utf-8")
         if scored.get("errors") or scored.get("score") is None:
-            raise ValueError("NIM scorecard is incomplete or uncertain; no fallback to ChatGPT is applied.")
+            details = {
+                "errors": scored.get("errors") or [],
+                "uncertain_factors": scored.get("uncertain_factors") or [],
+            }
+            raise ValueError("NIM scorecard is incomplete or uncertain; "
+                             f"replicate {replicate}: {json.dumps(details, ensure_ascii=False)}. "
+                             "No fallback to ChatGPT is applied.")
         scores.append(scored["score"])
         results.append({"replicate": replicate, "model": response.get("model"),
                         "usage": response.get("usage"), "answers": answers,
