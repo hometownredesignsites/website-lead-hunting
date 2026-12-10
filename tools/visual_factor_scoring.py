@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v21"
+ASSESSMENT_VERSION = "fixed-factors-v22"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -16,7 +16,9 @@ FACTORS = {
     "interactions": "Interactions",
 }
 SEVERITY_POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
-DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 40, "severe": 60}
+DESIGN_FRESHNESS_POINTS = {"none": 0, "minor": 5, "moderate": 50, "severe": 60}
+STALE_COPYRIGHT_POINTS_OVER_TWO_YEARS = 15
+STALE_COPYRIGHT_POINTS_ONE_OR_TWO_YEARS = 5
 DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
 HTTP_ONLY_TRANSPORT_POINTS = 55
 # Interaction audit findings support redesign triage, but should not outweigh
@@ -28,6 +30,14 @@ FACTOR_SOURCES = {
     "layout_mobile": "screenshots", "broken_images": "script_audit",
     "interactions": "script_audit",
 }
+SHARED_CUE_CHECKLIST = (
+    "Inspect the same six cue categories: pervasive dated visual identity; dated or inconsistent imagery; "
+    "broken or missing images; navigation usability; text readability; and footer copyright age. "
+    "For every supported issue, identify the cue, screenshot filename or script-audit source, major page area, "
+    "and concrete user impact. Python reports the deterministic point impact for each cue. If a cue is not shown, "
+    "say `not visible in these captures`; do not convert unseen evidence into a clean/none finding. Use the "
+    "script audit for source-backed broken-image and copyright evidence."
+)
 
 
 def classify_broken_image_audit(images: dict | None) -> dict:
@@ -381,7 +391,7 @@ def normalize_and_score(
     factors: dict,
     audit: dict | None = None,
     *,
-    stale_copyright_points_over_two_years: int = 10,
+    stale_copyright_points_over_two_years: int = STALE_COPYRIGHT_POINTS_OVER_TWO_YEARS,
 ) -> dict:
     """Validate factor evidence and apply deterministic floors for major redesign signals."""
     factors = dict(factors or {})
@@ -475,7 +485,7 @@ def normalize_and_score(
     stale_copyright_is_old = any(age > 2 for age in year_ages)
     stale_copyright_points = (
         stale_copyright_points_over_two_years if stale_copyright_is_old
-        else 5 if any(age > 0 for age in year_ages)
+        else STALE_COPYRIGHT_POINTS_ONE_OR_TWO_YEARS if any(age > 0 for age in year_ages)
         else 0
     )
     dated_style_severity = (normalized.get("design_freshness") or {}).get("severity")
@@ -495,7 +505,37 @@ def normalize_and_score(
     score = min(100, sum(points.values()) + stale_copyright_points
                 + dated_style_corroboration_points + http_only_points)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
+    score_contributions = [
+        {"cue": key, "source": item["source"], "severity": item["severity"],
+         "state": item["state"], "evidence": item["evidence"], "points": points.get(key, 0)}
+        for key, item in normalized.items()
+    ]
+    if stale_copyright_points:
+        score_contributions.append({
+            "cue": "outdated_copyright_footer", "source": "script_audit",
+            "evidence": (f"Displayed footer year(s): {', '.join(map(str, valid_years))}; "
+                         f"current year: {current_year}."),
+            "points": stale_copyright_points,
+        })
+    if dated_style_corroboration_points:
+        score_contributions.append({
+            "cue": "old_copyright_corroborates_dated_style", "source": "script_audit+screenshots",
+            "evidence": "A copyright year more than two years old corroborates moderate or severe dated styling.",
+            "points": dated_style_corroboration_points,
+        })
+    if hero_absence_points:
+        score_contributions.append({
+            "cue": "confirmed_absent_first_view_hero_media", "source": "script_audit+screenshots",
+            "evidence": "The audit confirms no prominent first-view image, video, or background image.",
+            "points": hero_absence_points,
+        })
+    if http_only_points:
+        score_contributions.append({
+            "cue": "http_only_final_page", "source": "script_audit",
+            "evidence": "The final page is HTTP-only.", "points": http_only_points,
+        })
     return {"errors": [], "factors": normalized, "factor_points": points,
+            "score_contributions": score_contributions,
             "hero_media_absence_points": hero_absence_points,
             "hero_media_status": hero_status,
             "hero_video_present": hero_video_present,

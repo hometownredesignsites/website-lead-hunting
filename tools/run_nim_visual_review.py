@@ -121,7 +121,8 @@ def nim_replicate_review(candidate_id: str, item: dict,
     floor_applied = score > raw_score
     score_calibration = {"factor_points": {
         key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
-    }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
+    }, "score_contributions": scoring.get("score_contributions", []),
+        "stale_copyright_points": scoring.get("stale_copyright_points", 0),
         "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
         "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
         "http_only_points": scoring.get("http_only_points", 0)}
@@ -558,7 +559,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                     "score_calibration": {"factor_points": {
                         key: {"points": value}
                         for key, value in (scoring.get("factor_points") or {}).items()
-                    }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
+                    }, "score_contributions": scoring.get("score_contributions", []),
+                        "stale_copyright_points": scoring.get("stale_copyright_points", 0),
                         "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
                         "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
                         "http_only_points": scoring.get("http_only_points", 0)},

@@ -153,7 +153,6 @@ def main() -> int:
         scorecard = normalize_and_score(
             factors,
             audit,
-            stale_copyright_points_over_two_years=15,
         )
         review["factor_assessments"] = scorecard["factors"]
         errors.extend(scorecard["errors"])
@@ -180,8 +179,9 @@ def main() -> int:
         review["review_execution_status"] = "completed"
         review["score_calibration"] = {
             "version": ASSESSMENT_VERSION,
-            "method": "Python-only sum of assessed factor points; screenshot design-freshness points are none=0, minor=5, moderate=40, severe=60 and other screenshot factors plus broken_images use none=0, minor=5, moderate=25, severe=50; interactions use none=0, minor=1, moderate=5, severe=10; two or more confirmed visible broken customer images or one prominent failed image are severe; broken_images cannot be not_applicable; a confirmed HTTP-only final page adds 55 points while HTTP links/subresources on an HTTPS page add zero; for ChatGPT, an over-two-year-old copyright adds 15 points and 20 more when paired with moderate/severe dated styling, while a one- or two-year-old date adds 5; other not_applicable factors contribute zero; uncertain factors produce a null score; prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor; capped at 100",
+            "method": "Shared Python-only scoring contract for ChatGPT and NIM. Screenshot design-freshness points are none=0, minor=5, moderate=50, severe=60; other screenshot factors plus broken_images use none=0, minor=5, moderate=25, severe=50; interactions use none=0, minor=1, moderate=5, severe=10. Two or more confirmed visible broken customer images or one prominent failed image are severe; broken_images cannot be not_applicable. A confirmed HTTP-only final page adds 55 points while HTTP links/subresources on an HTTPS page add zero. A displayed copyright year more than two years old adds 15 points and 20 more when paired with moderate/severe dated styling; a one- or two-year-old date adds 5. Other not_applicable factors contribute zero; uncertain factors produce a null score. Prominent first-viewport video forces hero-imagery and image-quality points to zero; confirmed first-viewport hero-media absence applies a 45-point hero floor. Pervasive dated visual identity applies the shared aggregate High floor when at least two of three replicates identify three distinct patterns across two page areas. Capped at 100.",
             "factor_points": {key: {"state": scorecard["factors"][key]["state"], "severity": scorecard["factors"][key]["severity"], "points": value} for key, value in scorecard.get("factor_points", {}).items()},
+            "score_contributions": scorecard.get("score_contributions", []),
             "hero_media_status": scorecard.get("hero_media_status"),
             "hero_media_absence_points": scorecard.get("hero_media_absence_points", 0),
             "hero_video_present": scorecard.get("hero_video_present", hero_video_present),

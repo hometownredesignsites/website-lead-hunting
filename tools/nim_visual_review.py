@@ -102,7 +102,7 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         raise ValueError("NVIDIA NIM omitted cue answers: " + ", ".join(missing[:10]))
     for cue_id in all_cue_ids:
         choice = str(cue_answers.get(cue_id) or "").strip().lower()
-        if choice not in {"yes", "no"}:
+        if choice not in {"yes", "no", "not_visible"}:
             raise ValueError(f"NVIDIA NIM returned invalid {cue_id} answer.")
         cue_answers[cue_id] = choice
     freshness_cue_ids = (
@@ -110,7 +110,8 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         + [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_mobile"]]
     )
     missing_evidence = [cue_id for cue_id in freshness_cue_ids
-                        if cue_answers[cue_id] == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
+                        if cue_answers[cue_id] in {"yes", "not_visible"}
+                        and not str(cue_evidence.get(cue_id) or "").strip()]
     if missing_evidence:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
     evidence_required_ids = ("low_contrast_text", "bottom_dark_text_legibility",
@@ -118,7 +119,8 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
                              "mobile_navigation_clipped", "mobile_menu_layout_failure",
                              "outdated_copyright_footer_visual")
     missing_evidence = [cue_id for cue_id in evidence_required_ids
-                        if cue_answers.get(cue_id) == "yes" and not str(cue_evidence.get(cue_id) or "").strip()]
+                        if cue_answers.get(cue_id) in {"yes", "not_visible"}
+                        and not str(cue_evidence.get(cue_id) or "").strip()]
     if missing_evidence:
         raise ValueError("NVIDIA NIM omitted evidence for major usability cues: " + ", ".join(missing_evidence))
     copyright_evidence = str(cue_evidence.get("outdated_copyright_footer_visual") or "")
@@ -133,7 +135,9 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     mobile_ids = [cue_id for cue_id, _ in CUE_QUESTIONS["design_freshness_mobile"]]
     desktop_yes = sum(cue_answers[cue_id] == "yes" for cue_id in desktop_ids)
     mobile_yes = sum(cue_answers[cue_id] == "yes" for cue_id in mobile_ids)
-    if (desktop_yes or mobile_yes) and factor_severities["design_freshness"] == "none" and not justification:
+    freshness_not_visible = any(cue_answers[cue_id] == "not_visible" for cue_id in freshness_cue_ids)
+    if ((desktop_yes or mobile_yes) and factor_severities["design_freshness"] == "none"
+            and not justification and not freshness_not_visible):
         raise ValueError("NVIDIA NIM saw dated cues but rated freshness none with no justification.")
     project_timing = parsed.get("project_timing") or {}
     overflow = parsed.get("mobile_overflow") or {}
@@ -165,19 +169,23 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     }
     answers = {}
     for factor in VISUAL_FACTORS:
+        factor_cue_ids = factor_cues.get(factor, [])
         evidence_notes = [str(cue_evidence.get(cue_id) or "").strip()
-                          for cue_id in factor_cues.get(factor, [])
+                          for cue_id in factor_cue_ids
                           if cue_answers.get(cue_id) == "yes" and str(cue_evidence.get(cue_id) or "").strip()]
+        unseen_cues = [cue_id for cue_id in factor_cue_ids if cue_answers.get(cue_id) == "not_visible"]
         factor_evidence = "; ".join(evidence_notes[:4])
-        if not factor_evidence and factor == "design_freshness":
+        if unseen_cues and not evidence_notes:
+            factor_evidence = "not visible in these captures: " + ", ".join(unseen_cues[:6])
+        elif not factor_evidence and factor == "design_freshness":
             factor_evidence = justification or "No dated-design cues were identified in the desktop or mobile views."
         elif not factor_evidence:
             factor_evidence = f"No positive {factor.replace('_', ' ')} cue was identified in the supplied views."
         answers[factor] = {
-            "choice": factor_severities[factor],
+            "choice": "uncertain" if unseen_cues and not evidence_notes else factor_severities[factor],
             "confidence": None,
             "probabilities": {},
-            "evidence": (f"Cue-based assessment: {factor_severities[factor]}. {factor_evidence}")[:2000],
+            "evidence": (f"Cue-based assessment: {'uncertain' if unseen_cues and not evidence_notes else factor_severities[factor]}. {factor_evidence}")[:2000],
         }
     return {
         "model": payload.get("model") or body["model"],
@@ -455,10 +463,11 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         for factor in VISUAL_FACTORS:
             answer = answers.get(factor) or {}
             severity = answer.get("choice")
-            if severity not in POINTS:
+            if severity not in POINTS and severity != "uncertain":
                 raise ValueError(f"NIM returned no recognized {factor} severity.")
             factors[factor] = {
-                "state": "assessed", "severity": severity,
+                "state": "uncertain" if severity == "uncertain" else "assessed",
+                "severity": None if severity == "uncertain" else severity,
                 "source": "screenshots",
                 "evidence": (f"{answer['evidence']} NIM selected {severity}; "
                              f"confidence={answer.get('confidence')}."),
@@ -533,24 +542,9 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                 "older_years": sorted(year for year in merged_years if current_year - year > 2),
                 "visual_evidence": str(cue_evidence.get("outdated_copyright_footer_visual") or ""),
             }
-        scored = normalize_and_score(
-            factors, replicate_audit, stale_copyright_points_over_two_years=15
-        )
+        scored = normalize_and_score(factors, replicate_audit)
         if scored.get("errors") or scored.get("score") is None:
             raise ValueError("NIM scorecard is incomplete or uncertain; no fallback to ChatGPT is applied.")
-        freshness = (scored.get("factors") or {}).get("design_freshness") or {}
-        if freshness.get("state") == "assessed" and freshness.get("severity") in {"moderate", "severe"}:
-            points = dict(scored.get("factor_points") or {})
-            points["design_freshness"] = max(points.get("design_freshness", 0), 50)
-            scored["factor_points"] = points
-            scored["dated_design_floor_points"] = 50
-            scored["score"] = min(
-                100, sum(points.values()) + scored.get("stale_copyright_points", 0)
-                + scored.get("dated_style_corroboration_points", 0)
-                + scored.get("http_only_points", 0)
-            )
-            scored["verdict"] = ("pass" if scored["score"] < 50
-                                 else "medium" if scored["score"] < 75 else "high")
         scores.append(scored["score"])
         results.append({"replicate": replicate, "model": response.get("model"),
                         "usage": response.get("usage"), "answers": answers,
@@ -632,7 +626,8 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
             "score_calibration": {"factor_points": {
                 key: {"points": value}
                 for key, value in (scoring.get("factor_points") or {}).items()
-            }, "stale_copyright_points": scoring.get("stale_copyright_points", 0),
+            }, "score_contributions": scoring.get("score_contributions", []),
+                "stale_copyright_points": scoring.get("stale_copyright_points", 0),
                 "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
                 "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
                 "http_only_points": scoring.get("http_only_points", 0)},

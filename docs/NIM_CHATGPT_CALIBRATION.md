@@ -42,7 +42,7 @@ NIM captures eight ordered scroll-sequence screenshots (four each for desktop an
 
 ### v9.21 corroborated severe dated-design floor
 
-The prior score mapping allowed a replicate to call design freshness severe (50 points) while a 0/50/50 mean still landed at Pass. The High floor now applies only when at least one NIM replicate rates design freshness severe, a second replicate rates it moderate or severe, and the independent site audit detects an old copyright footer year. The footer date corroborates the dated-design finding but does not score by itself. The result retains the raw replicate scores, records the two replicate counts and footer years, and reports the applied High-floor reason separately.
+The prior score mapping allowed a replicate to call design freshness severe (50 points) while a 0/50/50 mean still landed at Pass. The High floor now applies only when at least one NIM replicate rates design freshness severe, a second replicate rates it moderate or severe, and the independent site audit detects an old copyright footer year. An over-two-year-old displayed footer year adds the shared 15 points; when it corroborates moderate/severe dated styling, the shared scorer adds a further 20 points. The NIM consensus High floor is a separate threshold rule and is recorded independently. The result retains the raw replicate scores, records the two replicate counts and footer years, and reports the applied High-floor reason separately.
 
 ### v9.22 pervasive dated visual identity floor
 

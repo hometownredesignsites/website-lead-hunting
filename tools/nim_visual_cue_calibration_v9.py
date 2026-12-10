@@ -5,6 +5,8 @@ v9 cohort run passes both the Lead Finder agreement gate and the v6 control.
 """
 from __future__ import annotations
 
+from datetime import date
+
 from nim_visual_cue_calibration import SEVERITY_ORDER, count_yes, cues_to_severity
 
 
@@ -59,13 +61,14 @@ CUE_QUESTIONS = {
     ],
     "image_quality": [
         ("blurry_images", "Are visible images blurry or out of focus?"),
+        ("inconsistent_imagery", "Do visible business images have materially inconsistent quality, crop, style, or relevance that weakens trust? Cite the exact screenshots and images; do not infer age or quality from filenames, and do not count stylistic variety alone."),
         ("blank_logo_content_placeholders", "Do prominent logo or content grids contain conspicuous empty placeholder slots among populated items, interrupting an otherwise polished section? Cite the view and section."),
         ("large_blank_placeholder_module", "Across any supplied view, is a large striped, unloaded-looking, or otherwise empty media/content module visibly interrupting the page? This is separate from ordinary whitespace and the specific empty-gallery-heading pattern. Cite the view and affected module."),
         ("dominant_blank_hero_placeholder", "Does a supplied top or lower view show a large pale striped/skeleton-loading media area with no actual image or useful content, occupying most of the visible viewport? Cite the view. A decorative striped background behind visible text/content is no."),
     ],
     "interactions": [("non_functional_buttons", "Do buttons appear non-functional or broken?")],
     "screenshot_freshness": [
-        ("outdated_copyright_footer_visual", "Inspect desktop_bottom_text_detail, mobile_bottom_text_detail, desktop_bottom, and mobile_bottom. Is an explicit copyright year visible in any footer/contact screenshot and more than two years older than the current year 2026? Answer yes only when the exact ©/copyright year is legible in the supplied screenshot; cite the year and screenshot. Do not infer a copyright date from other page dates or site style."),
+        ("outdated_copyright_footer_visual", f"Inspect desktop_bottom_text_detail, mobile_bottom_text_detail, desktop_bottom, and mobile_bottom. Is an explicit copyright year visible in any footer/contact screenshot and more than two years older than the current year {date.today().year}? Answer yes only when the exact ©/copyright year is legible in the supplied screenshot; cite the year and screenshot. Do not infer a copyright date from other page dates or site style."),
     ],
 }
 
@@ -123,9 +126,8 @@ def make_cue_prompt(business: str, website: str, page_flow_context: str) -> str:
         "use every supplied view and do not infer unseen content.",
     )
     prompt = prompt.replace(
-        "Answer YES or NO to each question below based ONLY on what is visible in the screenshots.",
-        "Answer YES or NO to each question below based ONLY on what is visible in every supplied screenshot. "
-        "Use lower and bottom views to assess recurring readability, dated design, and blank placeholders.",
+        "For every question answer YES, NO, or NOT_VISIBLE based ONLY on the supplied screenshots. NO means the relevant area is visible and the cue is absent. NOT_VISIBLE means the screenshot set does not show enough evidence to answer.",
+        "For every question answer YES, NO, or NOT_VISIBLE based ONLY on the supplied screenshots. NO means the relevant area is visible and the cue is absent. NOT_VISIBLE means the screenshot set does not show enough evidence to answer. Use lower and bottom views to assess recurring readability, dated design, and blank placeholders.",
     )
     prompt = prompt.replace(
         "Visual decision rules: a project/gallery heading followed by a mostly empty image area is one minor issue that can support low Medium (50), never High alone. Dense hero copy plus a separate inquiry form/callout panel layered over the same photo can support High (75) when both cover substantial image area; a short headline and button alone do not count. Apply these rules across every site.",
@@ -140,8 +142,8 @@ def make_cue_prompt(business: str, website: str, page_flow_context: str) -> str:
         "Inspect desktop_mid, mobile_mid, desktop_lower, and mobile_lower when supplied.",
     )
     prompt += (
-        "\nOUTPUT COMPACTNESS: include every requested cue key exactly once. For YES cues, keep each evidence note "
-        "to at most 12 words and cite the screenshot plus the visible element. NO cues need no evidence. "
+        "\nOUTPUT COMPACTNESS: include every requested cue key exactly once. For YES or NOT_VISIBLE cues, keep each evidence note "
+        "to at most 20 words and cite the screenshot plus visible element, or identify the missing area/view. NO cues need no evidence. "
         "Keep the design_freshness_justification under 25 words. Do not omit later cue groups."
     )
     return prompt
