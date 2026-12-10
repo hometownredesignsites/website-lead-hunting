@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v22"
+ASSESSMENT_VERSION = "fixed-factors-v23"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -33,6 +33,7 @@ FACTOR_SOURCES = {
 SHARED_CUE_CHECKLIST = (
     "Inspect the same six cue categories: pervasive dated visual identity; dated or inconsistent imagery; "
     "broken or missing images; navigation usability; text readability; and footer copyright age. "
+    "Also check measured mobile horizontal overflow across major page areas. "
     "For every supported issue, identify the cue, screenshot filename or script-audit source, major page area, "
     "and concrete user impact. Python reports the deterministic point impact for each cue. If a cue is not shown, "
     "say `not visible in these captures`; do not convert unseen evidence into a clean/none finding. Use the "
@@ -280,9 +281,86 @@ def _screenshot_explicitly_finds_no_broken_images(item: dict | None) -> bool:
     return bool(no_failure)
 
 
+def mobile_content_overflow_audit(audit: dict | None) -> dict:
+    """Confirm pervasive mobile clipping from measured content-image bounds."""
+    flow = (audit or {}).get("visual_page_flow") or {}
+    mobile = flow.get("mobile") or {}
+    viewport = mobile.get("viewport") or {}
+    try:
+        viewport_width = int(viewport.get("width") or 0)
+    except (TypeError, ValueError):
+        viewport_width = 0
+    if not 300 <= viewport_width <= 430:
+        return {"status": "not_assessed", "viewport_width": viewport_width or None,
+                "overflowing_images": [], "page_areas": []}
+
+    overflowing = []
+    for item in mobile.get("content_images") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            x = int(item.get("x"))
+            y = int(item.get("document_y"))
+            width = int(item.get("width"))
+            height = int(item.get("height"))
+        except (TypeError, ValueError):
+            continue
+        visible_width = max(0, min(viewport_width, x + width) - max(0, x))
+        clipped_fraction = 1 - visible_width / max(1, width)
+        if width >= viewport_width * 1.15 and height >= 100 and clipped_fraction >= 0.2:
+            overflowing.append({"x": x, "document_y": y, "width": width, "height": height,
+                                "clipped_fraction": round(clipped_fraction, 2),
+                                "alt": str(item.get("alt") or "")[:120]})
+
+    # Group images by vertically distinct sections, so one intentional carousel
+    # does not count as a page-wide responsive failure.
+    areas: list[list[int]] = []
+    for item in sorted(overflowing, key=lambda value: value["document_y"]):
+        area = next((group for group in areas
+                     if abs(item["document_y"] - group[0]) < 300), None)
+        if area is None:
+            areas.append([item["document_y"]])
+        else:
+            area.append(item["document_y"])
+    distinct_area_positions = [group[0] for group in areas]
+    confirmed = len(overflowing) >= 2 and len(distinct_area_positions) >= 2
+    if confirmed:
+        examples = "; ".join(
+            f"x={item['x']}px, y={item['document_y']}px, width={item['width']}px "
+            f"({round(item['clipped_fraction'] * 100)}% outside)"
+            for item in overflowing[:4]
+        )
+        evidence = (f"At a {viewport_width}px mobile viewport, {len(overflowing)} large content images "
+                    f"extend beyond the viewport in {len(distinct_area_positions)} separate page areas "
+                    f"(document y positions {', '.join(map(str, distinct_area_positions[:5]))}px). "
+                    f"Measured examples: {examples}. Major imagery is visibly clipped or unreachable "
+                    "within the mobile viewport.")
+    else:
+        evidence = (f"The measured {viewport_width}px mobile viewport did not show large content images "
+                    "clipped across two separate page areas.")
+    return {"status": "severe_confirmed" if confirmed else "not_confirmed",
+            "high_floor_qualified": confirmed, "viewport_width": viewport_width,
+            "overflowing_images": overflowing, "page_areas": distinct_area_positions,
+            "evidence": evidence}
+
+
+def apply_mobile_content_overflow_evidence(factors: dict, audit: dict | None) -> dict:
+    """Apply shared geometry evidence to the mobile-layout factor and score floor."""
+    audit = audit if isinstance(audit, dict) else {}
+    measured = mobile_content_overflow_audit(audit)
+    audit["mobile_layout_overflow"] = measured
+    if measured.get("high_floor_qualified"):
+        factors["layout_mobile"] = {
+            "state": "assessed", "severity": "severe", "source": "script_audit",
+            "evidence": measured["evidence"],
+        }
+    return measured
+
+
 def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_available: bool = False) -> dict:
     """Prevent unavailable automated checks from being rated as clean."""
     apply_first_view_video_overrides(factors, audit)
+    apply_mobile_content_overflow_evidence(factors, audit)
     image_status = (audit.get("broken_images") or {}).get("status", "not_run")
     images = audit.get("broken_images") or {}
     image_classification = classify_broken_image_audit(images)
@@ -502,8 +580,16 @@ def normalize_and_score(
         # User rubric: a prominent first-view video is assumed to play and
         # makes the hero-imagery factor neutral regardless of model judgment.
         points["hero_imagery"] = 0
-    score = min(100, sum(points.values()) + stale_copyright_points
-                + dated_style_corroboration_points + http_only_points)
+    score_before_mobile_layout_floor = min(
+        100, sum(points.values()) + stale_copyright_points
+        + dated_style_corroboration_points + http_only_points
+    )
+    mobile_layout_overflow = (audit or {}).get("mobile_layout_overflow") or mobile_content_overflow_audit(audit)
+    mobile_layout_high_floor_points = (
+        max(0, 75 - score_before_mobile_layout_floor)
+        if mobile_layout_overflow.get("high_floor_qualified") else 0
+    )
+    score = min(100, score_before_mobile_layout_floor + mobile_layout_high_floor_points)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     score_contributions = [
         {"cue": key, "source": item["source"], "severity": item["severity"],
@@ -534,6 +620,12 @@ def normalize_and_score(
             "cue": "http_only_final_page", "source": "script_audit",
             "evidence": "The final page is HTTP-only.", "points": http_only_points,
         })
+    if mobile_layout_high_floor_points:
+        score_contributions.append({
+            "cue": "pervasive_mobile_content_overflow_high_floor", "source": "script_audit",
+            "evidence": mobile_layout_overflow.get("evidence"),
+            "points": mobile_layout_high_floor_points,
+        })
     return {"errors": [], "factors": normalized, "factor_points": points,
             "score_contributions": score_contributions,
             "hero_media_absence_points": hero_absence_points,
@@ -544,4 +636,7 @@ def normalize_and_score(
             "dated_style_corroboration_points": dated_style_corroboration_points,
             "http_only_transport_status": http_status,
             "http_only_points": http_only_points,
+            "score_before_mobile_layout_floor": score_before_mobile_layout_floor,
+            "mobile_layout_overflow": mobile_layout_overflow,
+            "mobile_layout_high_floor_points": mobile_layout_high_floor_points,
             "score": score, "verdict": verdict, "uncertain_factors": []}

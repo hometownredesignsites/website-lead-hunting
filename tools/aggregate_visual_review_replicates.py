@@ -91,6 +91,14 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
             f"Score range was {aggregation['range']} (trigger >= {aggregation['threshold_points']}); "
             f"{'used the highest valid, evidence-supported replicate ' + str(aggregation['selected_replicate']) if aggregation['override_applied'] else 'used the arithmetic mean because the maximum-score evidence did not qualify' if aggregation['disagreement_review_required'] else 'used the arithmetic mean'}; rounded half up for means; applied Pass/Medium/High bands afterward."
         )
+        mobile_overflow = next((calibration.get("mobile_layout_overflow")
+                                for calibration in replicate_calibrations
+                                if calibration.get("mobile_layout_overflow")), None)
+        mobile_overflow_floor_applied = bool(
+            mobile_overflow and mobile_overflow.get("high_floor_qualified")
+        )
+        if mobile_overflow_floor_applied:
+            method += " Applied the shared 75-point High floor because measured mobile content images were materially clipped across multiple page areas."
         dated_identity = aggregation.get("pervasive_dated_identity") or {}
         if aggregation.get("pervasive_dated_identity_floor_applied"):
             method += " Applied the High floor after at least two of three replicates confirmed three dated pattern families across two major areas."
@@ -132,6 +140,15 @@ def aggregate(attempt_root: Path, output: Path) -> dict:
                     calibration.get("http_only_points", 0) for calibration in replicate_calibrations
                 ),
                 "http_only_transport_status": applied_http_only_status,
+                "mobile_layout_overflow": mobile_overflow,
+                "mobile_layout_high_floor_applied": mobile_overflow_floor_applied,
+                "mobile_layout_high_floor_points_applied": (
+                    (replicate_calibrations[selected_index - 1].get("mobile_layout_high_floor_points", 0)
+                     if selected_index else statistics.mean(
+                         calibration.get("mobile_layout_high_floor_points", 0)
+                         for calibration in replicate_calibrations
+                     ))
+                ),
                 "pervasive_dated_identity": dated_identity,
                 "pervasive_dated_identity_floor_applied": aggregation.get(
                     "pervasive_dated_identity_floor_applied", False

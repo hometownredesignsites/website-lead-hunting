@@ -15,7 +15,7 @@ import nim_visual_cue_calibration_v9 as v9_cues
 import nim_visual_review
 from run_nim_calibration_experiment import apply_v9_floors
 from prepare_chatgpt_visual_review import load_candidate
-from visual_factor_scoring import broken_image_severity, classify_broken_image_audit
+from visual_factor_scoring import ASSESSMENT_VERSION, broken_image_severity, classify_broken_image_audit
 def chatgpt_attempt_reviews(review_dir: Path, result: dict) -> list[dict]:
     review = result.get("review")
     if isinstance(review, dict) and review.get("scorecard_validation_status") == "valid":
@@ -119,13 +119,16 @@ def nim_replicate_review(candidate_id: str, item: dict,
     score = max(raw_score, minimum_score) if minimum_score is not None else raw_score
     verdict = "high" if score >= 75 else "medium" if score >= 50 else "pass"
     floor_applied = score > raw_score
-    score_calibration = {"factor_points": {
+    score_calibration = {"version": ASSESSMENT_VERSION, "factor_points": {
         key: {"points": value} for key, value in (scoring.get("factor_points") or {}).items()
     }, "score_contributions": scoring.get("score_contributions", []),
         "stale_copyright_points": scoring.get("stale_copyright_points", 0),
         "dated_style_corroboration_points": scoring.get("dated_style_corroboration_points", 0),
         "http_only_transport_status": scoring.get("http_only_transport_status", "unknown"),
-        "http_only_points": scoring.get("http_only_points", 0)}
+        "http_only_points": scoring.get("http_only_points", 0),
+        "mobile_layout_overflow": scoring.get("mobile_layout_overflow"),
+        "score_before_mobile_layout_floor": scoring.get("score_before_mobile_layout_floor"),
+        "mobile_layout_high_floor_points": scoring.get("mobile_layout_high_floor_points", 0)}
     if minimum_score is not None:
         score_calibration["nim_fallback_consistency_floor"] = {
             "applied": floor_applied,

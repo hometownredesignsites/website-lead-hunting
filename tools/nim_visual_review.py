@@ -21,7 +21,8 @@ from PIL import Image, ImageOps
 from prepare_chatgpt_visual_review import load_candidate, script_audit_summary
 from nim_visual_cue_calibration import CUE_QUESTIONS, cue_factor_severities, make_cue_prompt
 from visual_factor_scoring import (
-    broken_image_severity, classify_broken_image_audit, normalize_and_score,
+    ASSESSMENT_VERSION, apply_mobile_content_overflow_evidence, broken_image_severity,
+    classify_broken_image_audit, normalize_and_score,
 )
 from visual_replicate_aggregation import choose_aggregate_score
 
@@ -563,6 +564,7 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
                 "older_years": sorted(year for year in merged_years if current_year - year > 2),
                 "visual_evidence": str(cue_evidence.get("outdated_copyright_footer_visual") or ""),
             }
+        apply_mobile_content_overflow_evidence(factors, replicate_audit)
         scored = normalize_and_score(factors, replicate_audit)
         diagnostic = {
             "replicate": replicate,
