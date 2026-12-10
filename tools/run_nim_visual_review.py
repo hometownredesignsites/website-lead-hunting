@@ -489,6 +489,21 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             raise RuntimeError("NVIDIA_NIM_API_KEY is not configured as a GitHub Actions secret.")
         candidate = load_candidate(run_dir, candidate_id)
         nim_dir, nim_manifest = capture_nim_screenshots(run_dir, candidate_id, candidate, review_dir)
+        # NIM uses a newly captured 390px mobile viewport. Replace any older
+        # page-flow measurements bundled with the lead-hunt candidate so the
+        # shared overflow scoring sees the same fresh geometry as the screenshots.
+        nim_candidate = dict(candidate)
+        fresh_capture_manifest = nim_manifest.get("recapture_manifest") or {}
+        fresh_page_flow = {
+            str(item.get("viewport")): item.get("page_flow")
+            for item in (fresh_capture_manifest.get("screenshots") or [])
+            if item.get("viewport") in {"desktop", "mobile"}
+            and isinstance(item.get("page_flow"), dict)
+        }
+        if fresh_page_flow:
+            nim_candidate["visual_page_flow"] = {
+                **(candidate.get("visual_page_flow") or {}), **fresh_page_flow
+            }
         chatgpt_replicates = chatgpt_attempt_reviews(review_dir, result)
         # Interactions are excluded from visual-design labels. Broken customer
         # images remain a scored visual defect and require source-backed audit evidence.
@@ -527,7 +542,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
                 "evidence": ("The bounded mobile navigation probe did not establish a menu interaction result: "
                              + str(mobile_navigation_audit.get("status") or "not assessed") + "."),
             }
-        nim = nim_visual_review.evaluate(candidate, nim_dir, key, replicate_count=3,
+        nim = nim_visual_review.evaluate(nim_candidate, nim_dir, key, replicate_count=3,
                                          audit_factor_assessments=audit_factors,
                                          page_flow_context=page_flow_context,
                                          diagnostics_dir=review_dir / "nim-replicate-diagnostics")
