@@ -68,6 +68,53 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             return
         await route.continue_()
 
+    async def inspect_page_flow_resilient() -> dict:
+        """Retry page-flow inspection when a same-tab navigation replaces JS context.
+
+        Some sites perform a delayed canonical-host or client-side redirect after
+        DOMContentLoaded. A screenshot may already have been captured when that
+        navigation invalidates Playwright's execution context. Retry briefly,
+        then preserve the screenshot and use the existing user-like scroll
+        fallback instead of failing the entire candidate.
+        """
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                return await inspect_page_flow(page)
+            except Exception as exc:
+                message = str(exc).casefold()
+                navigation_race = any(marker in message for marker in (
+                    "execution context was destroyed",
+                    "most likely because of a navigation",
+                    "frame was detached",
+                    "cannot find context with specified id",
+                ))
+                if not navigation_race:
+                    raise
+                last_error = exc
+                if attempt < 2:
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(250 * (attempt + 1))
+
+        fallback = {
+            "analysis_status": "uncertain",
+            "viewport": {"width": viewport["width"], "height": viewport["height"]},
+            "meaningful_image_count": 0,
+            "first_content_image": None,
+            "content_images": [],
+            "first_contact_form": None,
+            "hero_media": {"status": "uncertain", "prominent_media_count": 0,
+                           "media_candidates": []},
+            "buttons": [],
+            "note": ("Page-flow inspection was interrupted by navigation after bounded retries; "
+                     "screenshots were retained and capture targeting used user-like scrolling. "
+                     f"Last error: {last_error}"),
+        }
+        return fallback
+
     await page.route("**/*", guard_public_requests)
     try:
         response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -104,7 +151,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         lower_target = output_dir / f"{viewport_name}_lower.png"
         bottom_target = output_dir / f"{viewport_name}_bottom.png"
         await page.screenshot(path=str(top_target), full_page=False, animations="disabled", timeout=45000)
-        flow = await inspect_page_flow(page)
+        flow = await inspect_page_flow_resilient()
         top_page_flow = flow
         target_terms = ("project", "portfolio", "gallery", "our work", "recent work", "before", "after",
                         "remodel", "renovation", "service")
@@ -131,7 +178,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             await page.keyboard.press("PageDown")
             await page.wait_for_timeout(350)
             discovery_steps += 1
-            flow = await inspect_page_flow(page)
+            flow = await inspect_page_flow_resilient()
             target_image = find_target(flow.get("content_images") or [])
         usable_images = [item for item in (flow.get("content_images") or [])
                          if isinstance(item, dict) and item.get("document_y") is not None
@@ -246,6 +293,9 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         await page.wait_for_timeout(400)
         bottom_state = await measure_scroll_state()
         await page.screenshot(path=str(bottom_target), full_page=False, animations="disabled", timeout=45000)
+        final_url = page.url
+        if not is_public(host_of(final_url)):
+            raise ValueError("Website redirected to a non-public host during screenshot capture")
         with Image.open(top_target) as image:
             width, height = image.size
             image.verify()
@@ -281,6 +331,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             "lower_capture_scroll_px": int(lower_state.get("windowY") or lower_state.get("rootY") or 0),
             "bottom_capture_scroll_px": int(bottom_state.get("windowY") or bottom_state.get("rootY") or 0),
             "page_flow": top_page_flow,
+            "page_flow_analysis_status": top_page_flow.get("analysis_status", "complete"),
             "hero_media": top_page_flow.get("hero_media", {}),
             "mid_capture_target": capture_target,
             "scroll_validation": {
