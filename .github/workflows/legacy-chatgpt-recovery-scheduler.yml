@@ -3,10 +3,16 @@ run-name: Pace legacy ChatGPT recovery queue
 
 on:
   schedule:
-    # Retry on several off-hour ticks; the durable private rate gate still
-    # permits no more than one site dispatch in any 60-minute window.
+    # Retry on several ticks; scheduled runs always honor the durable hourly gate.
+    # Only an explicit manual input can bypass it during recovery.
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      bypass_rate_limit:
+        description: "Temporarily bypass the hourly site gate while restoring queue cadence"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -42,9 +48,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: >-
-          python tools/dispatch_legacy_chatgpt_recoveries.py
-          --queue runs/legacy-chatgpt-auth-recovery-20261207/LEGACY_CHATGPT_RECOVERY_QUEUE.json
+          BYPASS_RATE_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_rate_limit }}
+        run: |
+          dispatch_args=(
+            --queue runs/legacy-chatgpt-auth-recovery-20261207/LEGACY_CHATGPT_RECOVERY_QUEUE.json
+          )
+          if [[ "$BYPASS_RATE_LIMIT" == "true" ]]; then
+            dispatch_args+=(--bypass-rate-limit)
+          fi
+          python tools/dispatch_legacy_chatgpt_recoveries.py "${dispatch_args[@]}"
 
       - name: Commit queue state
         if: always()

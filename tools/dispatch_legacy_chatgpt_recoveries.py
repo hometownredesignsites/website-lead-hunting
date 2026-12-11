@@ -265,7 +265,8 @@ def skip_completed_queued_entries(queue: dict, queue_path: Path) -> bool:
     return changed
 
 
-def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run: bool = False) -> bool:
+def process(queue_path: Path, repository: str, ref: str, token: str, *,
+            dry_run: bool = False, bypass_rate_limit: bool = False) -> bool:
     queue = json.loads(queue_path.read_text(encoding="utf-8-sig"))
     interval_hours = int(queue.get("rate_limit_hours", 1))
     if interval_hours < 1:
@@ -278,7 +279,9 @@ def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run:
         queue_path.write_text(json.dumps(queue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     last_dispatched = parse_time(queue.get("last_dispatched_at"))
     current = now_utc()
-    if last_dispatched and current < last_dispatched + timedelta(hours=interval_hours):
+    if bypass_rate_limit:
+        print("Rate gate bypass enabled for this manual recovery dispatch.")
+    elif last_dispatched and current < last_dispatched + timedelta(hours=interval_hours):
         due = last_dispatched + timedelta(hours=interval_hours)
         print(f"Rate gate closed until {due.isoformat(timespec='minutes')}.")
         return False
@@ -304,9 +307,13 @@ def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run:
         "candidate_id": candidate["candidate_id"],
         "business_name": candidate["business_name"],
         "dispatched_at": dispatched_at,
+        "rate_limit_bypassed": bypass_rate_limit,
     })
     queue_path.write_text(json.dumps(queue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Dispatched {candidate['business_name']}; next site is eligible in {interval_hours} hour(s).")
+    if bypass_rate_limit:
+        print(f"Dispatched {candidate['business_name']} with the temporary rate-gate override.")
+    else:
+        print(f"Dispatched {candidate['business_name']}; next site is eligible in {interval_hours} hour(s).")
     return True
 
 
@@ -317,13 +324,25 @@ def main() -> int:
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF_NAME", ""))
     parser.add_argument("--token", default=os.environ.get("GITHUB_TOKEN", ""))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--bypass-rate-limit",
+        action="store_true",
+        help="Bypass the hourly gate for this manual dispatch while restoring queue cadence.",
+    )
     args = parser.parse_args()
     try:
         if not args.repository or not args.ref:
             raise ValueError("repository and ref are required")
         if not args.dry_run and not args.token:
             raise ValueError("GITHUB_TOKEN is required")
-        process(args.queue, args.repository, args.ref, args.token, dry_run=args.dry_run)
+        process(
+            args.queue,
+            args.repository,
+            args.ref,
+            args.token,
+            dry_run=args.dry_run,
+            bypass_rate_limit=args.bypass_rate_limit,
+        )
     except (OSError, ValueError, KeyError, json.JSONDecodeError, urllib.error.URLError, RuntimeError) as exc:
         print(f"Legacy recovery dispatch failed: {exc}", file=sys.stderr)
         return 1
