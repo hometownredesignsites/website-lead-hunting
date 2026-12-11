@@ -27,6 +27,7 @@ VIEWPORTS = {
     "mobile": {"width": 390, "height": 844},
 }
 MIN_VERIFIED_SCROLL_PX = 150
+MIN_SHORT_PAGE_SCROLL_PX = 75
 PAGE_DOWN_ATTEMPTS = 2
 
 
@@ -182,6 +183,15 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
                 max((int(item.get("max") or 0) for item in state.get("nested", [])), default=0),
             )
 
+        def required_scroll(state: dict) -> int:
+            # Short pages may not have 150px of scrollable content. Require the
+            # full target when available, or require reaching the page end when
+            # at least a modest amount of scrolling is possible.
+            return min(
+                MIN_VERIFIED_SCROLL_PX,
+                max(MIN_SHORT_PAGE_SCROLL_PX, scroll_range(state)),
+            )
+
         observed_positions = []
         if target_image:
             observed_positions.append({"method": "content-image-target", **await measure_scroll_state()})
@@ -194,7 +204,11 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         # A below-the-fold image can exist inside a nested scroll region, where
         # window.scrollTo() reports no movement. Verify the current position and
         # try bounded user-like input even when a content-image target was found.
-        if not observed_positions or scroll_depth(observed_positions[-1]) < MIN_VERIFIED_SCROLL_PX:
+        needs_more_scroll = (
+            not observed_positions
+            or scroll_depth(observed_positions[-1]) < required_scroll(observed_positions[-1])
+        )
+        if needs_more_scroll:
             for method in ("PageDown", "wheel", "wheel"):
                 if method == "PageDown":
                     await page.keyboard.press("PageDown")
@@ -204,7 +218,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
                 await page.wait_for_timeout(350)
                 state = await measure_scroll_state()
                 observed_positions.append({"method": method, **state})
-                if scroll_depth(state) >= MIN_VERIFIED_SCROLL_PX:
+                if scroll_depth(state) >= required_scroll(state):
                     break
 
         capture_state = await measure_scroll_state()
@@ -249,6 +263,8 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             image.verify()
         max_observed = max((scroll_depth(state) for state in observed_positions), default=0)
         capture_scroll_px = scroll_depth(capture_state)
+        available_scroll_px = scroll_range(capture_state)
+        minimum_required_scroll_px = required_scroll(capture_state)
         return {
             "status": "captured",
             "viewport": viewport_name,
@@ -272,9 +288,10 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
                 "max_window_scroll_px": int(capture_state.get("windowY", 0)),
                 "max_observed_scroll_px": max_observed,
                 "capture_scroll_px": capture_scroll_px,
-                "scrollable_range_px": scroll_range(capture_state),
-                "minimum_required_scroll_px": MIN_VERIFIED_SCROLL_PX,
-                "verified": capture_scroll_px >= MIN_VERIFIED_SCROLL_PX,
+                "scrollable_range_px": available_scroll_px,
+                "minimum_required_scroll_px": minimum_required_scroll_px,
+                "verified": (available_scroll_px >= MIN_SHORT_PAGE_SCROLL_PX
+                             and capture_scroll_px >= minimum_required_scroll_px),
                 "positions": observed_positions,
             },
         }

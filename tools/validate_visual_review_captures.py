@@ -11,7 +11,13 @@ from PIL import Image, ImageChops
 
 
 MIN_MID_SCROLL_PX = 150
+MIN_SHORT_PAGE_SCROLL_PX = 75
 VIEWPORTS = ("desktop", "mobile")
+
+
+def required_scroll(minimum_scroll_px: int, available_scroll_px: int) -> int:
+    """Allow a mid view at the page end when a page is shorter than the target."""
+    return min(minimum_scroll_px, max(MIN_SHORT_PAGE_SCROLL_PX, available_scroll_px))
 
 
 def read_json(path: Path) -> dict:
@@ -49,9 +55,11 @@ def validate(manifest_path: Path, recapture_manifest_path: Path | None = None,
 
         offset = int(mid.get("source_top_px") or 0)
         scrollable_height = int(mid.get("scrollable_height_px") or 0)
-        if offset < minimum_scroll_px:
+        page_required = required_scroll(minimum_scroll_px, scrollable_height)
+        if offset < page_required:
             errors.append(
-                f"{viewport}: mid crop moved only {offset}px (needs at least {minimum_scroll_px}px); "
+                f"{viewport}: mid crop moved only {offset}px (needs at least {page_required}px "
+                f"for this page; standard target is {minimum_scroll_px}px); "
                 f"source scroll range was {scrollable_height}px"
             )
 
@@ -74,11 +82,12 @@ def validate(manifest_path: Path, recapture_manifest_path: Path | None = None,
         if recapture_manifest_path:
             capture = recaptured.get(viewport) or {}
             scroll_check = capture.get("scroll_validation") or {}
-            if not scroll_check.get("verified"):
-                actual = int(scroll_check.get(
-                    "capture_scroll_px", scroll_check.get("max_observed_scroll_px", 0)
-                ) or 0)
-                required = int(scroll_check.get("minimum_required_scroll_px") or minimum_scroll_px)
+            actual = int(scroll_check.get(
+                "capture_scroll_px", scroll_check.get("max_observed_scroll_px", 0)
+            ) or 0)
+            available = int(scroll_check.get("scrollable_range_px", scrollable_height) or 0)
+            required = required_scroll(minimum_scroll_px, available)
+            if available < MIN_SHORT_PAGE_SCROLL_PX or actual < required:
                 errors.append(
                     f"{viewport}: browser scroll was not verified ({actual}px observed; {required}px required)"
                 )
@@ -101,7 +110,11 @@ def main() -> int:
         for error in errors:
             print(f"- {error}")
         return 1
-    print(f"Verified distinct desktop and mobile views with at least {args.minimum_scroll_px}px of scrolling.")
+    print(
+        "Verified distinct desktop and mobile views with at least the standard "
+        f"{args.minimum_scroll_px}px target, or a page-end scroll of at least "
+        f"{MIN_SHORT_PAGE_SCROLL_PX}px on shorter pages."
+    )
     return 0
 
 
