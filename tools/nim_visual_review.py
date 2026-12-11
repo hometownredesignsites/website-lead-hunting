@@ -45,6 +45,28 @@ POINTS = {"none": 0, "minor": 5, "moderate": 25, "severe": 50}
 SCREEN_NAMES = ("desktop_top", "desktop_mid", "mobile_top", "mobile_mid")
 
 
+def design_freshness_evidence(cue_answers: dict, cue_evidence: dict,
+                              freshness_cue_ids: list[str], justification: str = "") -> str:
+    """Keep explicit dated-pattern inventories in the evidence used by the shared scorer."""
+    inventory_notes = list(dict.fromkeys(
+        str(cue_evidence.get(cue_id) or "").strip()
+        for cue_id in freshness_cue_ids
+        if cue_answers.get(cue_id) == "yes"
+        and "dated patterns:" in str(cue_evidence.get(cue_id) or "").casefold()
+        and "major areas:" in str(cue_evidence.get(cue_id) or "").casefold()
+    ))
+    if inventory_notes:
+        return max(inventory_notes, key=len)
+    evidence_notes = [
+        str(cue_evidence.get(cue_id) or "").strip()
+        for cue_id in freshness_cue_ids
+        if cue_answers.get(cue_id) == "yes" and str(cue_evidence.get(cue_id) or "").strip()
+    ]
+    if evidence_notes:
+        return "; ".join(evidence_notes[:4])
+    return justification or "No dated-design cues were identified in the desktop or mobile views."
+
+
 def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     prompt = make_cue_prompt(state.get("business", ""), state.get("website", ""),
                              state.get("page_flow_context", "not available"))
@@ -189,8 +211,10 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
                 factor_evidence = "Positive cue evidence was incomplete; not visible in these captures: " + ", ".join(unseen_cues[:6])
             else:
                 factor_evidence = "No positive cue was identified in the visible areas; not visible in these captures: " + ", ".join(unseen_cues[:6])
-        elif not factor_evidence and factor == "design_freshness":
-            factor_evidence = justification or "No dated-design cues were identified in the desktop or mobile views."
+        elif factor == "design_freshness":
+            factor_evidence = design_freshness_evidence(
+                cue_answers, cue_evidence, freshness_cue_ids, justification
+            )
         elif not factor_evidence:
             factor_evidence = f"No positive {factor.replace('_', ' ')} cue was identified in the supplied views."
         elif unseen_cues:

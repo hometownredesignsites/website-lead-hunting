@@ -11,9 +11,27 @@ from run_nim_visual_review import (
     should_skip_nim,
 )
 from run_nim_calibration_experiment import apply_v9_floors
+from nim_visual_review import design_freshness_evidence
 
 
 class NimVisualReviewRoutingTests(unittest.TestCase):
+    def test_design_freshness_keeps_structured_inventory_for_shared_floor(self):
+        cue_answers = {"first": "yes", "second": "yes", "inventory": "yes"}
+        cue_evidence = {
+            "first": "A decorative logo appears at the top.",
+            "second": "The layout feels old-fashioned.",
+            "inventory": (
+                "Dated patterns: glossy/3D logo treatment; traditional/decorative typography; "
+                "rigid/legacy layout; Major areas: header/navigation; hero; main content"
+            ),
+        }
+        evidence = design_freshness_evidence(
+            cue_answers, cue_evidence, ["first", "second", "inventory"]
+        )
+        self.assertIn("Dated patterns:", evidence)
+        self.assertIn("Major areas:", evidence)
+        self.assertIn("rigid/legacy layout", evidence)
+
     def test_skip_requires_three_successful_high_chatgpt_replicates(self):
         result = {
             "status": "passed",

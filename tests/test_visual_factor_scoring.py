@@ -144,6 +144,21 @@ class VisualFactorScoringTests(unittest.TestCase):
         self.assertEqual(parsed["broken_images"]["source"], "script_audit")
         self.assertNotIn("source=", parsed["broken_images"]["evidence"])
 
+    def test_parse_assessed_severity_without_parentheses(self):
+        text = "\n".join((
+            "Hero imagery: assessed none — The hero is clear; source=screenshots",
+            "Image quality: assessed none — Images are sharp; source=screenshots",
+            "Design freshness: assessed moderate — Dated lettering and graphics; source=screenshots",
+            "Readability: assessed none — Text is readable; source=screenshots",
+            "Layout and mobile use: assessed none — Layout fits; source=screenshots",
+            "Broken images: assessed none — No broken image requests; source=script_audit",
+            "Interactions: assessed none — Links work; source=script_audit",
+        ))
+        parsed = parse_factor_assessments(text, {})
+        self.assertTrue(has_complete_response_scorecard(text))
+        self.assertEqual(parsed["design_freshness"]["severity"], "moderate")
+        self.assertEqual(parsed["hero_imagery"]["severity"], "none")
+
     def test_score_only_response_is_incomplete_until_all_factor_lines_exist(self):
         score_only = "Visual opportunity score: 62/100\nVerdict: medium"
         self.assertFalse(has_complete_response_scorecard(score_only))

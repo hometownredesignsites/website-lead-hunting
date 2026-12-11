@@ -44,18 +44,23 @@ _DATEDNESS_MARKERS = ("dated", "outdated", "old-fashioned", "old fashioned", "vi
 # synonyms for one detail. The inventory is intentionally separate from the
 # factor-point taxonomy: it is a cross-replicate confirmation cue.
 _DATED_VISUAL_PATTERN_FAMILIES = {
-    "gradient_gloss_3d": ("gradient", "gloss", "bevel", "emboss", "3d effect", "3d styling"),
+    "gradient_gloss_3d": ("gradient", "gloss", "bevel", "emboss", "3d effect", "3d styling",
+                          "3d/cartoon", "3d lettering", "raised 3d", "raised lettering", "dimensional 3d"),
     "dated_branding_graphics": ("dated logo", "older logo", "old logo", "illustrated logo",
-                                "dated graphics", "outdated graphics", "clip-art", "clipart"),
+                                "dated graphics", "outdated graphics", "clip-art", "clipart",
+                                "dated stick-figure", "stick-figure logo", "musician graphics",
+                                "decorative header graphics"),
     "legacy_color_blocking": ("bright yellow", "orange navigation", "legacy palette",
                               "saturated color blocking", "saturated palette", "clashing colors",
                               "high-contrast color blocks", "loud color blocks"),
-    "traditional_typography": ("traditional/decorative typography", "traditional serif", "serif-heavy", "serif typography",
-                               "traditional typography", "old-fashioned typography",
-                               "dated typography", "decorative typography"),
+    "traditional_typography": ("traditional/decorative typography", "traditional/decorative display lettering",
+                               "decorative display lettering", "traditional serif", "serif-heavy",
+                               "serif heading typography", "serif typography", "traditional typography",
+                               "old-fashioned typography", "dated typography", "decorative typography"),
     "dated_navigation_controls": ("dated navigation", "outdated navigation", "old-fashioned navigation",
-                                  "outdated controls", "dated controls", "beveled controls",
-                                  "heavily styled navigation"),
+                                  "legacy-style navigation", "traditional navigation", "small traditional navigation",
+                                  "compact legacy-style navigation", "navigation styling", "outdated controls",
+                                  "dated controls", "beveled controls", "heavily styled navigation"),
     "dated_dividers_gallery": ("dated dividers/gallery styling", "dotted divider", "dotted column",
                                "dated gallery", "framed gallery", "bordered gallery",
                                "ornamental divider", "dated borders"),
@@ -99,22 +104,21 @@ def _dated_identity_evidence(review: dict[str, Any]) -> dict[str, Any]:
             if any(alias in area_source for alias in aliases)
         )
     else:
-        areas = []
+        areas = sorted(
+            area for area, aliases in _DATED_VISUAL_AREAS.items()
+            if any(alias in normalized for alias in aliases
+                   if alias not in {"desktop_top", "mobile_top", "desktop_mid", "mobile_mid"})
+        )
         # Legacy reviews cite viewport images rather than the newer named-area
         # inventory. A top and a mid capture count as two areas; a screenshot
         # and the section name within that same screenshot do not count twice.
-        has_top = any(name in normalized for name in ("desktop_top", "mobile_top"))
-        has_mid = any(name in normalized for name in ("desktop_mid", "mobile_mid"))
-        if has_top:
-            areas.append("above_fold")
-        if has_mid:
-            areas.append("mid_page")
-        if not areas:
-            areas.extend(
-                area for area, aliases in _DATED_VISUAL_AREAS.items()
-                if any(alias in area_source for alias in aliases
-                       if alias not in {"desktop_top", "mobile_top", "desktop_mid", "mobile_mid"})
-            )
+        if len(areas) < 2:
+            has_top = any(name in normalized for name in ("desktop_top", "mobile_top"))
+            has_mid = any(name in normalized for name in ("desktop_mid", "mobile_mid"))
+            if has_top:
+                areas.append("above_fold")
+            if has_mid:
+                areas.append("mid_page")
         areas = sorted(set(areas))
     explicit_inventory = patterns_section is not None and areas_section is not None
     datedness_confirmed = any(marker in normalized for marker in _DATEDNESS_MARKERS)

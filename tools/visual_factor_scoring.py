@@ -161,7 +161,7 @@ def parse_factor_assessments(response_text: str, review: dict) -> dict:
     label_to_key = {label.casefold(): key for key, label in FACTORS.items()}
     labels = "|".join(re.escape(label) for label in FACTORS.values())
     pattern = re.compile(
-        rf"(?P<label>{labels})\s*:\s*(?:(?P<state>assessed|not[_ -]applicable|uncertain)(?:\s*\((?P<severity>none|minor|moderate|severe)\))?|(?P<legacy_severity>none|minor|moderate|severe|not[_ -]assessable))\s*(?:—|--|-|�)\s*",
+        rf"(?P<label>{labels})\s*:\s*(?:(?P<state>assessed|not[_ -]applicable|uncertain)(?:\s*\((?P<severity>none|minor|moderate|severe)\)|\s+(?P<plain_severity>none|minor|moderate|severe))?|(?P<legacy_severity>none|minor|moderate|severe|not[_ -]assessable))\s*(?:—|--|-|�)\s*",
         flags=re.IGNORECASE,
     )
     matches = list(pattern.finditer(response_text))
@@ -189,7 +189,8 @@ def parse_factor_assessments(response_text: str, review: dict) -> dict:
         # Ignore the section heading and unrelated content before the first factor.
         if evidence:
             state = match.group("state")
-            severity = match.group("severity") or match.group("legacy_severity")
+            severity = (match.group("severity") or match.group("plain_severity")
+                        or match.group("legacy_severity"))
             state = (state or ("uncertain" if severity and severity.casefold().replace("-", "_") == "not_assessable" else "assessed"))
             state = state.casefold().replace(" ", "_").replace("-", "_")
             severity = severity.casefold().replace(" ", "_").replace("-", "_") if severity else None
