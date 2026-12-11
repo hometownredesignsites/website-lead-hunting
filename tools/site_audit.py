@@ -662,6 +662,83 @@ async def collect_dom_facts(page) -> dict:
     }""")
 
 
+RESPONSIVE_NAV_VIEWPORT_WIDTHS = (390, 768, 820, 900, 924, 960, 1024)
+
+
+async def audit_responsive_navigation(page, widths=RESPONSIVE_NAV_VIEWPORT_WIDTHS) -> dict:
+    """Detect header controls that geometrically cover primary navigation at responsive widths."""
+    try:
+        original = await page.evaluate("() => ({width: innerWidth, height: innerHeight})")
+    except Exception as exc:
+        return {"status": "unknown", "error": f"Could not read viewport: {type(exc).__name__}: {exc}"[:240]}
+    results = []
+    try:
+        for width in widths:
+            await page.set_viewport_size({"width": int(width), "height": int(original.get("height") or 844)})
+            await page.wait_for_timeout(100)
+            result = await page.evaluate("""() => {
+              const header = document.querySelector('header,[role="banner"]') || document.body;
+              const visible = el => {
+                const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' &&
+                  Number(s.opacity || 1) > 0.01 && r.bottom > 0 && r.top < innerHeight &&
+                  r.right > 0 && r.left < innerWidth;
+              };
+              const label = el => (el.innerText || el.getAttribute('aria-label') || el.title ||
+                el.getAttribute('alt') || '').replace(/\\s+/g, ' ').trim().slice(0, 100);
+              const record = el => {
+                const r = el.getBoundingClientRect();
+                return {label: label(el), href: el.href || '', x: Math.round(r.left), y: Math.round(r.top),
+                  right: Math.round(r.right), bottom: Math.round(r.bottom), width: Math.round(r.width),
+                  height: Math.round(r.height), class_name: String(el.className || '').slice(0, 100)};
+              };
+              const all = [...header.querySelectorAll('a[href],button,[role="button"]')].filter(visible);
+              const navElements = [...header.querySelectorAll('nav a[href]')].filter(visible);
+              const primary = (navElements.length ? navElements : all.filter(el => {
+                const text = label(el), href = el.href || '';
+                try { return text.length >= 3 && new URL(href, location.href).origin === location.origin &&
+                  !/skip to content/i.test(text); } catch (_) { return false; }
+              })).filter(el => label(el).length >= 3 && !/skip to content/i.test(label(el)));
+              const primarySet = new Set(primary);
+              const blockers = all.filter(el => !primarySet.has(el) && (el.matches('a[href],button,[role="button"]')));
+              const pairs = [];
+              for (const nav of primary) {
+                const a = nav.getBoundingClientRect(), navArea = a.width * a.height;
+                if (!navArea) continue;
+                for (const blocker of blockers) {
+                  if (nav === blocker || nav.contains(blocker) || blocker.contains(nav)) continue;
+                  const b = blocker.getBoundingClientRect();
+                  const overlap = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+                    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                  const ratio = overlap / navArea;
+                  if (overlap >= 100 && ratio >= 0.12) pairs.push({
+                    navigation_link: record(nav), overlapping_control: record(blocker),
+                    overlap_area_px: Math.round(overlap), navigation_link_occluded_percent: Math.round(ratio * 100)
+                  });
+                }
+              }
+              return {viewport_width: innerWidth, document_width: document.documentElement.scrollWidth,
+                navigation_link_count: primary.length, overlap_pairs: pairs};
+            }""")
+            results.append(result)
+    except Exception as exc:
+        return {"status": "unknown", "viewports": results,
+                "error": f"Responsive navigation probe failed: {type(exc).__name__}: {exc}"[:240]}
+    finally:
+        try:
+            await page.set_viewport_size({"width": int(original["width"]), "height": int(original["height"])})
+        except Exception:
+            pass
+    findings = []
+    for view in results:
+        for pair in view.get("overlap_pairs", []):
+            findings.append({"viewport_width": view["viewport_width"], **pair})
+    return {"status": "confirmed_overlap" if findings else "clear", "method": "visible_header_hitbox_intersection",
+            "viewports_tested": [view["viewport_width"] for view in results], "viewports": results,
+            "confirmed_overlap_count": len(findings), "findings": findings[:20],
+            "scope_note": "Checks visible header link/control bounding-box intersections at common phone, tablet, and compact desktop widths. An overlap is reported only when a second independent hit target covers at least 12% of a primary navigation link and at least 100 square pixels. This detects potential obstruction; screenshots provide visual confirmation."}
+
+
 async def _safe_http_response(context, url: str, method: str, public_cache: dict[str, bool],
                               public_host_fn, same_site_base: str | None = None):
     """Follow a short public redirect chain manually so private redirect targets are never fetched."""
@@ -911,6 +988,7 @@ async def _smoke_test_controls(page, controls: list[dict]) -> dict:
 async def run_site_checks(page, base_url: str, observer: PageObserver, public_host_cache: dict[str, bool],
                           public_host_fn, image_loading: dict | None = None) -> dict:
     """Return bounded script findings for the already-loaded homepage."""
+    responsive_navigation = await audit_responsive_navigation(page)
     try:
         facts = await collect_dom_facts(page)
     except Exception as exc:
@@ -1336,6 +1414,7 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
         "content_freshness": freshness,
         "copyright_footer_signal": copyright_signal,
         "legacy_twitter_branding": twitter,
+        "responsive_navigation_audit": responsive_navigation,
         "image_enlargement": image_enlargement,
         "additional_page_reviews": {"pages_reviewed": len(cross_page_reviews), "page_limit": 3,
                                      "image_check_limit_per_page": 5, "pages": cross_page_reviews,

@@ -70,6 +70,14 @@ def design_freshness_evidence(cue_answers: dict, cue_evidence: dict,
 def request_nim(api_key: str, state: dict, assets: dict) -> dict:
     prompt = make_cue_prompt(state.get("business", ""), state.get("website", ""),
                              state.get("page_flow_context", "not available"))
+    responsive_navigation = state.get("responsive_navigation_audit") or {}
+    prompt += (
+        "\n\nSHARED RESPONSIVE NAVIGATION EVIDENCE (deterministic browser audit): "
+        + json.dumps(responsive_navigation, ensure_ascii=False, separators=(",", ":"))
+        + "\nIf status is confirmed_overlap, use cue responsive_header_hitbox_overlap=yes, cite the link/control/width, "
+        "and treat layout_mobile as at least moderate. The shared Python scorer applies a minimum 50 Medium score. "
+        "This finding does not alone imply the more severe unusable-navigation cue or a High score."
+    )
     content = [{"type": "text", "text": prompt}]
     for name in SCREEN_NAMES:
         ref = state["screenshots"][name]
@@ -145,7 +153,8 @@ def request_nim(api_key: str, state: dict, assets: dict) -> dict:
         raise ValueError("NVIDIA NIM omitted evidence for dated-design cues: " + ", ".join(missing_evidence[:10]))
     evidence_required_ids = ("low_contrast_text", "bottom_dark_text_legibility",
                              "navigation_usability_failure", "scroll_navigation_glitch",
-                             "mobile_navigation_clipped", "mobile_menu_layout_failure",
+                             "mobile_navigation_clipped", "responsive_header_hitbox_overlap",
+                             "mobile_menu_layout_failure",
                              "outdated_copyright_footer_visual")
     missing_evidence = [cue_id for cue_id in evidence_required_ids
                         if cue_answers.get(cue_id) in {"yes", "not_visible"}
@@ -465,8 +474,10 @@ def evaluate(record: dict, screenshot_dir: Path, api_key: str, replicate_count: 
         "business": record.get("business_name"),
         "website": record.get("final_url") or record.get("canonical_url"),
         "screenshots": refs,
-        "instruction": f"Judge visual design only from these supplied screenshots: {', '.join(SCREEN_NAMES)}. Do not browse, infer unseen content, or use automated technical audit findings.",
+        "instruction": f"Judge visual design only from these supplied screenshots: {', '.join(SCREEN_NAMES)}. Do not browse or infer unseen content. Use the explicitly supplied responsive-navigation geometry audit as source-backed evidence for that cue.",
         "page_flow_context": page_flow_context,
+        "responsive_navigation_audit": (record.get("site_checks") or {}).get("responsive_navigation_audit") or
+                                       ((record.get("evidence") or {}).get("site_checks") or {}).get("responsive_navigation_audit") or {},
     }
     audit = script_audit_summary(record)
     results, scores = [], []

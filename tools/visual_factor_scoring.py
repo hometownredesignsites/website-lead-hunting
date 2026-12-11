@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v23"
+ASSESSMENT_VERSION = "fixed-factors-v24"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -21,6 +21,7 @@ STALE_COPYRIGHT_POINTS_OVER_TWO_YEARS = 15
 STALE_COPYRIGHT_POINTS_ONE_OR_TWO_YEARS = 5
 DATED_STYLE_OLD_COPYRIGHT_BONUS = 20
 HTTP_ONLY_TRANSPORT_POINTS = 55
+RESPONSIVE_NAVIGATION_MEDIUM_FLOOR = 50
 # Interaction audit findings support redesign triage, but should not outweigh
 # visual evidence. Broken customer-facing images are scored as visual defects.
 TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
@@ -466,6 +467,42 @@ def enforce_script_audit_evidence(factors: dict, audit: dict, screenshots_availa
     return factors
 
 
+def apply_responsive_navigation_audit(factors: dict, audit: dict | None) -> bool:
+    """Promote visually supported header hitbox collisions to a mobile layout issue."""
+    audit = audit or {}
+    navigation = audit.get("responsive_navigation_audit") or {}
+    findings = navigation.get("findings") or []
+    if navigation.get("status") != "confirmed_overlap" or not findings:
+        return False
+    examples = []
+    for finding in findings[:4]:
+        link = finding.get("navigation_link") or {}
+        control = finding.get("overlapping_control") or {}
+        width = finding.get("viewport_width")
+        label = str(link.get("label") or link.get("href") or "primary navigation link").strip()
+        obstacle = str(control.get("label") or control.get("href") or "another header control").strip()
+        percent = finding.get("navigation_link_occluded_percent")
+        examples.append(f"at {width}px, {obstacle} overlaps {label} ({percent}% of its hit area)")
+    evidence = (
+        "A responsive browser audit found independently clickable header controls covering primary navigation "
+        "links at tested viewport widths: " + "; ".join(examples) +
+        ". This is a confirmed navigation/layout obstruction, not horizontal document overflow."
+    )
+    current = factors.get("layout_mobile") or {}
+    severity_order = {"none": 0, "minor": 1, "moderate": 2, "severe": 3}
+    current_severity = str(current.get("severity") or "none").casefold()
+    if current.get("state") != "assessed" or severity_order.get(current_severity, 0) < severity_order["moderate"]:
+        factors["layout_mobile"] = {
+            "state": "assessed", "severity": "moderate", "source": "screenshots_and_script_audit",
+            "evidence": evidence,
+        }
+    elif evidence not in str(current.get("evidence") or ""):
+        current["evidence"] = (str(current.get("evidence") or "").strip() + " " + evidence).strip()
+        current["source"] = "screenshots_and_script_audit"
+        factors["layout_mobile"] = current
+    return True
+
+
 def normalize_and_score(
     factors: dict,
     audit: dict | None = None,
@@ -475,6 +512,7 @@ def normalize_and_score(
     """Validate factor evidence and apply deterministic floors for major redesign signals."""
     factors = dict(factors or {})
     hero_video_present = apply_first_view_video_overrides(factors, audit or {})
+    responsive_navigation_confirmed = apply_responsive_navigation_audit(factors, audit or {})
     hero = (audit or {}).get("hero_media") or {}
     hero_status = "present" if hero_video_present else str(hero.get("status", "unknown")).casefold()
     hero_absence_points = 45 if hero_status == "absent" else 0
@@ -517,7 +555,7 @@ def normalize_and_score(
         reported_source = source
         canonical_source = FACTOR_SOURCES[key]
         normalized_source = re.sub(r"[^a-z]+", "_", str(source or "").casefold()).strip("_")
-        if key == "broken_images" and normalized_source == "screenshots_and_script_audit":
+        if key in {"broken_images", "layout_mobile"} and normalized_source == "screenshots_and_script_audit":
             canonical_source = normalized_source
         if state == "uncertain":
             uncertain.append(key)
@@ -590,7 +628,14 @@ def normalize_and_score(
         max(0, 75 - score_before_mobile_layout_floor)
         if mobile_layout_overflow.get("high_floor_qualified") else 0
     )
-    score = min(100, score_before_mobile_layout_floor + mobile_layout_high_floor_points)
+    score_before_responsive_navigation_floor = min(
+        100, score_before_mobile_layout_floor + mobile_layout_high_floor_points
+    )
+    responsive_navigation_floor_points = (
+        max(0, RESPONSIVE_NAVIGATION_MEDIUM_FLOOR - score_before_responsive_navigation_floor)
+        if responsive_navigation_confirmed else 0
+    )
+    score = min(100, score_before_responsive_navigation_floor + responsive_navigation_floor_points)
     verdict = "pass" if score < 50 else "medium" if score < 75 else "high"
     score_contributions = [
         {"cue": key, "source": item["source"], "severity": item["severity"],
@@ -627,6 +672,12 @@ def normalize_and_score(
             "evidence": mobile_layout_overflow.get("evidence"),
             "points": mobile_layout_high_floor_points,
         })
+    if responsive_navigation_floor_points:
+        score_contributions.append({
+            "cue": "responsive_navigation_medium_floor", "source": "script_audit",
+            "evidence": "Responsive header hitbox overlaps were confirmed across sampled widths.",
+            "points": responsive_navigation_floor_points,
+        })
     return {"errors": [], "factors": normalized, "factor_points": points,
             "score_contributions": score_contributions,
             "hero_media_absence_points": hero_absence_points,
@@ -635,6 +686,8 @@ def normalize_and_score(
             "dated_design_floor_points": dated_design_floor_points,
             "stale_copyright_points": stale_copyright_points,
             "dated_style_corroboration_points": dated_style_corroboration_points,
+            "responsive_navigation_floor_points": responsive_navigation_floor_points,
+            "responsive_navigation_audit_confirmed": responsive_navigation_confirmed,
             "http_only_transport_status": http_status,
             "http_only_points": http_only_points,
             "score_before_mobile_layout_floor": score_before_mobile_layout_floor,

@@ -28,7 +28,7 @@ class VisualFactorScoringTests(unittest.TestCase):
         self.assertEqual((result["score"], result["verdict"]), (50, "medium"))
         factors["layout_mobile"]["severity"] = "moderate"
         result = normalize_and_score(factors)
-        self.assertEqual((result["score"], result["verdict"]), (75, "medium"))
+        self.assertEqual((result["score"], result["verdict"]), (75, "high"))
 
     def test_absent_hero_floor_adds_independent_factor_points_without_double_counting(self):
         factors = self.factors()
@@ -56,10 +56,34 @@ class VisualFactorScoringTests(unittest.TestCase):
         result = normalize_and_score(factors)
         self.assertEqual((result["score"], result["verdict"]), (None, "uncertain"))
 
-    def test_factor_source_must_match_its_evidence_type(self):
+    def test_confirmed_responsive_header_overlap_forces_layout_evidence_and_medium_floor(self):
+        factors = self.factors()
+        factors["layout_mobile"]["severity"] = "none"
+        audit = {"responsive_navigation_audit": {
+            "status": "confirmed_overlap", "confirmed_overlap_count": 1,
+            "findings": [{"viewport_width": 900,
+                "navigation_link": {"label": "Paint Correction"},
+                "overlapping_control": {"label": "Instagram"},
+                "navigation_link_occluded_percent": 44}],
+        }}
+
+        result = normalize_and_score(factors, audit)
+
+        self.assertEqual(result["factors"]["layout_mobile"]["severity"], "moderate")
+        self.assertEqual(result["factors"]["layout_mobile"]["source"], "screenshots_and_script_audit")
+        self.assertIn("900px", result["factors"]["layout_mobile"]["evidence"])
+        self.assertEqual(result["score"], 50)
+        self.assertEqual(result["verdict"], "medium")
+        self.assertTrue(result["responsive_navigation_audit_confirmed"])
+        self.assertEqual(result["responsive_navigation_floor_points"], 25)
+
+    def test_factor_source_is_canonicalized_to_its_evidence_type(self):
         factors = self.factors()
         factors["interactions"]["source"] = "screenshots"
-        self.assertTrue(normalize_and_score(factors)["errors"])
+        result = normalize_and_score(factors)
+        self.assertFalse(result["errors"])
+        self.assertEqual(result["factors"]["interactions"]["source"], "script_audit")
+        self.assertEqual(result["factors"]["interactions"]["reported_source"], "screenshots")
 
     def test_visual_factors_accept_page_flow_as_supplementary_evidence(self):
         parsed = parse_factor_assessments(
@@ -193,7 +217,7 @@ class VisualFactorScoringTests(unittest.TestCase):
         }}
         merged = parse_factor_assessments(flattened, partial_json)
         self.assertEqual(len(merged), len(FACTORS))
-        self.assertEqual(merged["hero_imagery"]["evidence"], "JSON value")
+        self.assertEqual(merged["hero_imagery"]["evidence"], "text-only hero")
         self.assertTrue(has_complete_response_scorecard(flattened, partial_json))
 
     def test_benchmark_splits_by_label_and_reports_misclassification(self):
