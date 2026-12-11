@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +31,159 @@ VIEWPORTS = {
 MIN_VERIFIED_SCROLL_PX = 150
 MIN_SHORT_PAGE_SCROLL_PX = 75
 PAGE_DOWN_ATTEMPTS = 2
+NAVIGATION_ATTEMPTS = 3
+NAVIGATION_COMMIT_TIMEOUT_MS = 20_000
+DOMCONTENTLOADED_TIMEOUT_MS = 10_000
+NAVIGATION_BACKOFF_MS = (1_000, 2_000)
+PUBLIC_HOST_DNS_TIMEOUT_SECONDS = 8
+
+
+def response_diagnostics(response) -> dict[str, str]:
+    if response is None:
+        return {}
+    headers = response.headers
+    names = (
+        "server",
+        "date",
+        "retry-after",
+        "x-request-id",
+        "x-hcdn-request-id",
+        "x-hcdn-cache-status",
+    )
+    return {name: headers[name] for name in names if name in headers}
+
+
+class NavigationFailure(RuntimeError):
+    def __init__(self, viewport_name: str, url: str, attempts: list[dict]):
+        last_error = (
+            attempts[-1].get("error", "unknown navigation failure")
+            if attempts else "unknown navigation failure"
+        )
+        super().__init__(
+            f"{viewport_name} navigation did not stabilize after {len(attempts)} attempt(s): {last_error}"
+        )
+        self.diagnostics = {
+            "viewport": viewport_name,
+            "requested_url": url,
+            "attempts": attempts,
+        }
+
+
+async def navigate_with_retries(
+    page, url: str, viewport_name: str
+) -> tuple[object, list[dict]]:
+    attempts: list[dict] = []
+    for attempt_number in range(1, NAVIGATION_ATTEMPTS + 1):
+        started = time.monotonic()
+        started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        response = None
+        stage = "response_commit"
+        domcontentloaded = False
+        ready_state = None
+        commit_elapsed_ms = None
+        domcontentloaded_elapsed_ms = None
+        try:
+            response = await page.goto(
+                url,
+                wait_until="commit",
+                timeout=NAVIGATION_COMMIT_TIMEOUT_MS,
+            )
+            if response is None:
+                raise RuntimeError("Website navigation returned no main-document response")
+            if response.status == 429:
+                retry_after = response.headers.get("retry-after", "")
+                raise RuntimeError(
+                    "Website returned HTTP 429 Too Many Requests "
+                    f"(Retry-After: {retry_after or 'not provided'})."
+                )
+            if response.status >= 500:
+                raise RuntimeError(f"Website returned HTTP {response.status} during recapture")
+            if response.status >= 400:
+                raise RuntimeError(
+                    f"Website returned non-retryable HTTP {response.status} during recapture"
+                )
+
+            commit_elapsed_ms = round((time.monotonic() - started) * 1000)
+            stage = "domcontentloaded"
+            load_started = time.monotonic()
+            try:
+                await page.wait_for_load_state(
+                    "domcontentloaded",
+                    timeout=DOMCONTENTLOADED_TIMEOUT_MS,
+                )
+                domcontentloaded = True
+                domcontentloaded_elapsed_ms = round((time.monotonic() - load_started) * 1000)
+            except Exception as load_error:
+                domcontentloaded_elapsed_ms = round((time.monotonic() - load_started) * 1000)
+                try:
+                    ready_state = await page.evaluate("() => document.readyState")
+                except Exception as state_error:
+                    raise RuntimeError(
+                        "Main document committed, but DOMContentLoaded timed out and "
+                        f"document.readyState could not be read: {state_error}"
+                    ) from load_error
+                if ready_state not in {"interactive", "complete"}:
+                    raise RuntimeError(
+                        "Main document committed, but remained in "
+                        f"document.readyState={ready_state!r} after the bounded "
+                        f"DOMContentLoaded wait: {load_error}"
+                    ) from load_error
+                stage = "document_ready_state"
+
+            attempts.append({
+                "attempt": attempt_number,
+                "started_at": started_at,
+                "status": "ready",
+                "stage": stage,
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                "response_commit_ms": commit_elapsed_ms,
+                "domcontentloaded_wait_ms": domcontentloaded_elapsed_ms,
+                "http_status": response.status,
+                "final_url": page.url,
+                "response_headers": response_diagnostics(response),
+                "domcontentloaded": domcontentloaded,
+                "document_ready_state": ready_state,
+            })
+            return response, attempts
+        except Exception as exc:
+            # Respect explicit 4xx responses, especially 429, rather than
+            # adding requests during a site rate limit. Network errors,
+            # navigation timeouts, and 5xx responses can be transient.
+            retryable_status = (
+                response is None
+                or response.status >= 500
+                or stage != "response_commit"
+            )
+            if response is not None and 400 <= response.status < 500:
+                retryable_status = False
+            backoff_ms = (
+                NAVIGATION_BACKOFF_MS[attempt_number - 1]
+                if attempt_number <= len(NAVIGATION_BACKOFF_MS)
+                else None
+            )
+            will_retry = retryable_status and attempt_number < NAVIGATION_ATTEMPTS
+            attempts.append({
+                "attempt": attempt_number,
+                "started_at": started_at,
+                "status": "failed",
+                "stage": stage,
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                "response_commit_ms": commit_elapsed_ms,
+                "domcontentloaded_wait_ms": domcontentloaded_elapsed_ms,
+                "http_status": response.status if response is not None else None,
+                "final_url": page.url,
+                "response_headers": response_diagnostics(response),
+                "document_ready_state": ready_state,
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:1000],
+                "retry_scheduled": will_retry,
+                "backoff_ms": backoff_ms if will_retry else None,
+            })
+            if not will_retry:
+                raise NavigationFailure(viewport_name, url, attempts) from exc
+            await page.wait_for_timeout(backoff_ms)
+
+    raise NavigationFailure(viewport_name, url, attempts)
 
 
 def candidate_url(candidate: dict) -> str:
@@ -39,8 +194,6 @@ def candidate_url(candidate: dict) -> str:
         raise ValueError("Candidate website URL is invalid") from exc
     if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
         raise ValueError("Candidate website URL must be an HTTP or HTTPS URL")
-    if not public_host(parts.hostname):
-        raise ValueError("Candidate website host is not a publicly routable host")
     return url
 
 
@@ -49,10 +202,21 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
     page = await browser.new_page(viewport=viewport, device_scale_factor=1)
     public_host_cache: dict[str, bool] = {}
 
-    def is_public(host: str | None) -> bool:
+    async def is_public(host: str | None) -> bool:
         normalized = (host or "").lower().rstrip(".")
         if normalized not in public_host_cache:
-            public_host_cache[normalized] = public_host(normalized)
+            # DNS resolution may block. Keep it off the event loop because
+            # this check runs inside Playwright's async request handler.
+            try:
+                public_host_cache[normalized] = await asyncio.wait_for(
+                    asyncio.to_thread(public_host, normalized),
+                    timeout=PUBLIC_HOST_DNS_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(
+                    f"Public-host DNS check timed out for {normalized} "
+                    f"after {PUBLIC_HOST_DNS_TIMEOUT_SECONDS} seconds"
+                ) from exc
         return public_host_cache[normalized]
 
     async def guard_public_requests(route):
@@ -62,10 +226,10 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         except ValueError:
             await route.abort()
             return
-        if parts.scheme in {"http", "https"} and (
-                not parts.hostname or not is_public(parts.hostname)):
-            await route.abort()
-            return
+        if parts.scheme in {"http", "https"}:
+            if not parts.hostname or not await is_public(parts.hostname):
+                await route.abort()
+                return
         await route.continue_()
 
     async def inspect_page_flow_resilient() -> dict:
@@ -117,22 +281,12 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
 
     await page.route("**/*", guard_public_requests)
     try:
-        response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        if not await is_public(host_of(url)):
+            raise ValueError("Candidate website host is not a publicly routable host")
+        response, navigation_attempts = await navigate_with_retries(page, url, viewport_name)
         final_url = page.url
-        if not is_public(host_of(final_url)):
+        if not await is_public(host_of(final_url)):
             raise ValueError("Website redirected to a non-public host")
-        if response is None:
-            raise RuntimeError("Website navigation returned no main-document response")
-        if response.status == 429:
-            # A rate-limit/interstitial response is not the business website.
-            # Treating its static error page as a successful capture creates
-            # identical top/mid screenshots and an unhelpful scroll failure.
-            retry_after = response.headers.get("retry-after", "")
-            raise RuntimeError(
-                "Website returned HTTP 429 Too Many Requests during "
-                f"{viewport_name} recapture (Retry-After: {retry_after or 'not provided'}). "
-                "No valid screenshots were captured; retry after the site limit clears."
-            )
         try:
             await page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:
@@ -294,7 +448,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         bottom_state = await measure_scroll_state()
         await page.screenshot(path=str(bottom_target), full_page=False, animations="disabled", timeout=45000)
         final_url = page.url
-        if not is_public(host_of(final_url)):
+        if not await is_public(host_of(final_url)):
             raise ValueError("Website redirected to a non-public host during screenshot capture")
         with Image.open(top_target) as image:
             width, height = image.size
@@ -324,6 +478,7 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
                           (top_target, mid_target, lower_target, bottom_target)),
             "http_status": response.status,
             "final_url": final_url,
+            "navigation_attempts": navigation_attempts,
             "path": top_target.name,
             "mid_path": mid_target.name,
             "lower_path": lower_target.name,
@@ -361,7 +516,13 @@ async def recapture(url: str, output_dir: Path) -> dict:
         try:
             results = []
             for viewport_name in ("desktop", "mobile"):
-                results.append(await capture_viewport(browser, url, viewport_name, output_dir))
+                try:
+                    results.append(await capture_viewport(browser, url, viewport_name, output_dir))
+                except Exception as exc:
+                    diagnostics = getattr(exc, "diagnostics", None) or {}
+                    diagnostics["completed_viewports"] = results
+                    exc.diagnostics = diagnostics
+                    raise
             return {"status": "captured", "screenshots": results}
         finally:
             await browser.close()
@@ -376,9 +537,26 @@ def main() -> int:
 
     candidate = load_candidate(args.run_dir, args.candidate_id)
     url = candidate_url(candidate)
-    result = asyncio.run(recapture(url, args.output_dir.resolve()))
-    result.update({"candidate_id": args.candidate_id, "requested_url": url})
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        result = asyncio.run(recapture(url, args.output_dir.resolve()))
+    except Exception as exc:
+        result = {
+            "status": "failed",
+            "candidate_id": args.candidate_id,
+            "requested_url": url,
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:2000],
+        }
+        diagnostics = getattr(exc, "diagnostics", None)
+        if diagnostics:
+            result["navigation"] = diagnostics
+        (args.output_dir / "recapture-manifest.json").write_text(
+            json.dumps(result, indent=2) + "\n", encoding="utf-8"
+        )
+        print(json.dumps(result, indent=2))
+        raise
+    result.update({"candidate_id": args.candidate_id, "requested_url": url})
     (args.output_dir / "recapture-manifest.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
