@@ -141,47 +141,58 @@ def reconcile_latest_failed_assessment(queue: dict, queue_path: Path,
     history = queue.get("dispatch_history") or []
     if not history:
         return False
-    latest = history[-1]
-    candidate_id = latest.get("candidate_id")
-    candidate = next((entry for entry in queue.get("entries", [])
-                      if entry.get("candidate_id") == candidate_id), None)
-    if not candidate or candidate.get("status") != "dispatched":
-        return False
-    expected_name = f"Legacy recovery {queue.get('queue_key')} — {candidate.get('business_name')}"
     try:
         runs = github_json(token,
             f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
             f"?branch={ref}&event=workflow_dispatch&per_page=100")
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"Could not reconcile the most recent recovery assessment: {exc}", file=sys.stderr)
+        return False
+
+    candidates_by_id = {entry.get("candidate_id"): entry for entry in queue.get("entries", [])}
+    seen_candidates: set[str] = set()
+    for latest in reversed(history):
+        candidate_id = str(latest.get("candidate_id") or "")
+        if not candidate_id or candidate_id in seen_candidates:
+            continue
+        seen_candidates.add(candidate_id)
+        candidate = candidates_by_id.get(candidate_id)
+        if not candidate or candidate.get("status") != "dispatched":
+            continue
+        expected_name = f"Legacy recovery {queue.get('queue_key')} — {candidate.get('business_name')}"
         matching = [run for run in runs.get("workflow_runs", [])
                     if run.get("name") == expected_name
                     and run.get("created_at")
                     and parse_time(run["created_at"]) >= parse_time(str(latest.get("dispatched_at") or ""))]
         if not matching:
-            return False
+            continue
         run = max(matching, key=lambda item: item.get("created_at") or "")
         if run.get("status") != "completed":
-            return False
-        jobs = github_json(token,
-            f"/repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
+            continue
+        try:
+            jobs = github_json(token,
+                f"/repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            print(f"Could not inspect recovery run {run.get('id')}: {exc}", file=sys.stderr)
+            continue
         capture_job = next((job for job in jobs.get("jobs", []) if job.get("name") == "capture"), None)
         if capture_job is None or capture_job.get("status") != "completed":
-            return False
+            continue
         if source_assessment_complete(queue_path, candidate):
             candidate.update({"status": "completed", "completed_at": now_utc().isoformat(timespec="seconds"),
                               "completion_source": "valid completed assessment in source candidate ledger"})
-            print(f"Skipped retry for {candidate['business_name']}; its source ledger already has a completed assessment.")
+            print(f"Marked {candidate['business_name']} completed from its source candidate ledger.")
             return True
 
         failure_kind = None
         review_run_id = None
+        batch = None
         if capture_job.get("conclusion") == "failure":
             failure_kind = "capture"
         elif capture_job.get("conclusion") == "success" and run.get("conclusion") == "success":
             review_result = latest_review_result(queue_path, candidate, run["id"])
             if review_result is None:
-                # The review workflow may still be running or may not have
-                # committed its terminal record yet. Reconcile on a later tick.
-                return False
+                continue
             review_status, batch = review_result
             if review_status == "passed":
                 candidate.update({
@@ -197,7 +208,7 @@ def reconcile_latest_failed_assessment(queue: dict, queue_path: Path,
             failure_kind = "visual_review"
             review_run_id = batch.get("review_workflow_run_id")
         else:
-            return False
+            continue
 
         retries = int(candidate.get("capture_retry_count", 0)) + 1
         candidate["capture_retry_count"] = retries
@@ -213,7 +224,7 @@ def reconcile_latest_failed_assessment(queue: dict, queue_path: Path,
                 if review_run_id else None
             )
             candidate["last_assessment_failure_at"] = (
-                batch.get("updated_at") if failure_kind == "visual_review" else None
+                batch.get("updated_at") if batch else None
             ) or run.get("updated_at")
         if retries <= MAX_CAPTURE_RETRIES:
             candidate["status"] = "queued"
@@ -234,9 +245,7 @@ def reconcile_latest_failed_assessment(queue: dict, queue_path: Path,
             candidate["failed_at"] = now_utc().isoformat(timespec="seconds")
             print(f"Stopped retries for {candidate['business_name']} after {MAX_CAPTURE_RETRIES} recovery retries.")
         return True
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
-        print(f"Could not reconcile the most recent recovery assessment: {exc}", file=sys.stderr)
-        return False
+    return False
 
 
 def skip_completed_queued_entries(queue: dict, queue_path: Path) -> bool:
