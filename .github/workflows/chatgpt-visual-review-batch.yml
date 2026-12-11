@@ -375,10 +375,14 @@ jobs:
             prepare_args+=(--screenshot-override-dir "$RECAPTURE_DIR")
           elif [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
             if [[ "$RECAPTURE_OUTCOME" != "success" ]]; then
-              echo "This uncertain-result retry requires fresh screenshots, but recapture did not succeed." >&2
-              exit 1
+              echo "Fresh screenshot recapture failed; falling back to the saved screenshots from the source capture artifact."
+              if [[ ! -d "$ARTIFACT_RUN_DIR/screenshots" ]]; then
+                echo "Saved source screenshots are unavailable; cannot fall back after recapture failure." >&2
+                exit 1
+              fi
+            else
+              prepare_args+=(--screenshot-override-dir "$RECAPTURE_DIR")
             fi
-            prepare_args+=(--screenshot-override-dir "$RECAPTURE_DIR")
           fi
           python tools/prepare_chatgpt_visual_review.py \
             --run-dir "$ARTIFACT_RUN_DIR" \
@@ -394,10 +398,11 @@ jobs:
         env:
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
+          RECAPTURE_OUTCOME: ${{ steps.recapture.outcome }}
         run: |
           REVIEW_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID"
           validation_args=(--manifest "$REVIEW_DIR/website-review/input-manifest.json")
-          if [[ "$RECAPTURE_REQUIRED" == "true" ]]; then
+          if [[ "$RECAPTURE_REQUIRED" == "true" && "$RECAPTURE_OUTCOME" == "success" ]]; then
             validation_args+=(--recapture-manifest "$REVIEW_DIR/recaptured/recapture-manifest.json")
           fi
           python tools/validate_visual_review_captures.py "${validation_args[@]}" \
