@@ -590,7 +590,17 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool,
     review = result.get("review") if isinstance(result.get("review"), dict) else {}
     chatgpt_slots = valid_chatgpt_slots(review_dir, result)
     if should_skip_nim(result, chatgpt_slots, skip_on_high):
-        review["nim_assessment"] = {"status": "skipped", "reason": "SkipNimOnHigh is enabled and ChatGPT rated the site High."}
+        prior_nim = review.get("nim_assessment")
+        nim_assessment = {
+            "status": "skipped",
+            "reason": "SkipNimOnHigh is enabled and all three ChatGPT replicates rated the site High.",
+        }
+        if isinstance(prior_nim, dict) and prior_nim.get("status") == "failed":
+            nim_assessment["prior_failed_attempt"] = {
+                **prior_nim,
+                "source_review_run_id": prior_run_id,
+            }
+        review["nim_assessment"] = nim_assessment
         result["review"] = review
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         outcome = {"status": "passed", "nim_status": "skipped", "reason": "chatgpt_high"}
