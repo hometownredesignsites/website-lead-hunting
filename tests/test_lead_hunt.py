@@ -14,10 +14,15 @@ from tools.lead_hunt import (
     resolve_ddg_result,
     score_signals,
     observed_url,
+    final_url_uses_https,
 )
 
 
 class LeadHuntTests(unittest.TestCase):
+    def test_transport_uses_the_final_url_after_an_http_to_https_redirect(self):
+        self.assertTrue(final_url_uses_https("https://andersonorchard.com/"))
+        self.assertFalse(final_url_uses_https("http://andersonorchard.com/"))
+
     def test_builds_category_location_pairs_in_stable_order(self):
         queries = build_queries("Kitchen remodelers\nPool builders", "Denver, CO\nAurora, CO", "Denver metro")
         self.assertEqual([item["query"] for item in queries], [

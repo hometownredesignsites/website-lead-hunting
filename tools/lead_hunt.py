@@ -64,6 +64,14 @@ def observed_url(url: str) -> dict:
         return {"scheme": "", "host": "", "path": ""}
 
 
+def final_url_uses_https(final_url: str) -> bool:
+    """Classify transport from the browser's final URL, after any redirects."""
+    try:
+        return urlsplit(final_url).scheme.casefold() == "https"
+    except (TypeError, ValueError):
+        return False
+
+
 class BehaviorLogger:
     """Append-only diagnostic events; never writes request headers or page bodies."""
     def __init__(self, path: Path):
@@ -625,7 +633,7 @@ async def assess_site(page, result: dict, query: dict, run_dir: Path,
                     "final_url": final_url, "reason": "Final host is local, private, or unresolved"}
         metrics["http_status"] = response.status if response else None
         metrics["final_url"] = final_url
-        metrics["https"] = urlsplit(final_url).scheme.lower() == "https"
+        metrics["https"] = final_url_uses_https(final_url)
         metrics["title"] = await page.title()
         image_loading = await load_lazy_images(page)
         metrics["desktop"] = await page_metrics(page)

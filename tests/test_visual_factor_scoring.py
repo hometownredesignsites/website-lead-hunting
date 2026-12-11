@@ -77,6 +77,31 @@ class VisualFactorScoringTests(unittest.TestCase):
         self.assertTrue(result["responsive_navigation_audit_confirmed"])
         self.assertEqual(result["responsive_navigation_floor_points"], 25)
 
+    def test_http_only_final_page_adds_55_points_but_http_redirected_to_https_does_not(self):
+        factors = self.factors()
+        http_only = normalize_and_score(factors, {"signals": {"no_https": True}})
+        https_final = normalize_and_score(factors, {"signals": {"no_https": False}})
+
+        self.assertEqual(http_only["http_only_points"], 55)
+        self.assertEqual((http_only["score"], http_only["verdict"]), (55, "medium"))
+        self.assertEqual(http_only["http_only_transport_status"], "http_only_observed")
+        self.assertEqual(https_final["http_only_points"], 0)
+        self.assertEqual(https_final["http_only_transport_status"], "https_observed")
+
+    def test_old_copyright_adds_shared_evidence_points_and_corroborates_dated_design(self):
+        factors = self.factors()
+        factors["design_freshness"]["severity"] = "moderate"
+        audit = {"copyright_footer_signal": {
+            "current_year": 2026, "displayed_years": [2014],
+        }}
+
+        result = normalize_and_score(factors, audit)
+
+        self.assertEqual(result["stale_copyright_points"], 15)
+        self.assertEqual(result["dated_style_corroboration_points"], 20)
+        self.assertEqual(result["score"], 85)
+        self.assertEqual(result["verdict"], "high")
+
     def test_factor_source_is_canonicalized_to_its_evidence_type(self):
         factors = self.factors()
         factors["interactions"]["source"] = "screenshots"

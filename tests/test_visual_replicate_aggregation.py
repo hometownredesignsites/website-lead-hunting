@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from visual_replicate_aggregation import pervasive_dated_identity_summary
+from visual_replicate_aggregation import choose_aggregate_score, pervasive_dated_identity_summary
 
 
 class PervasiveDatedIdentityTests(unittest.TestCase):
@@ -52,6 +52,28 @@ class PervasiveDatedIdentityTests(unittest.TestCase):
         result = pervasive_dated_identity_summary([self.review(evidence), self.review(evidence)])
         self.assertFalse(result["applied"])
         self.assertEqual(result["qualifying_replicates"], [1, 2])
+
+    def test_30_point_discrepancy_uses_highest_replicate_when_its_evidence_is_specific(self):
+        winner = {
+            "scorecard_validation_status": "valid",
+            "visual_opportunity_score": 80,
+            "factor_assessments": {"image_quality": {
+                "state": "assessed", "source": "screenshots",
+                "evidence": ("The mobile_mid screenshot shows a visibly pixelated project photo "
+                             "with a poor crop in the portfolio area, weakening trust in the work."),
+            }},
+            "score_calibration": {"factor_points": {"image_quality": {"points": 50}}},
+        }
+        other = {"scorecard_validation_status": "valid", "visual_opportunity_score": 50}
+
+        result = choose_aggregate_score([winner, other, other])
+
+        self.assertEqual(result["range"], 30)
+        self.assertTrue(result["disagreement_triggered"])
+        self.assertTrue(result["override_applied"])
+        self.assertEqual(result["score"], 80)
+        self.assertEqual(result["selected_replicate"], 1)
+        self.assertEqual(result["method"], "highest_valid_replicate_on_range_gte_30")
 
 
 if __name__ == "__main__":
