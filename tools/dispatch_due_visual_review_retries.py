@@ -83,6 +83,10 @@ def dispatch_group(token: str, repository: str, ref: str, group: dict) -> None:
             "automatic_retry_round": str(group["automatic_retry_round"]),
             "retry_request_id": group["retry_request_id"],
             "city_campaign_key": group.get("city_campaign_key", ""),
+            "retry_source_review_run_id": str(group["retry_source_review_run_id"]),
+            # Retry the model comparison that the previous attempt could not
+            # complete, even if carried-forward ChatGPT replicates are all High.
+            "SkipNimOnHigh": False,
         },
     }
     status, _ = api_request(token, endpoint, payload)
@@ -154,12 +158,14 @@ def process(workspace: Path, repository: str, token: str, ref: str, *, dispatch_
             key = (entry["run_key"], str(entry["source_lead_hunt_run_id"]),
                    int(entry["automatic_retry_round"]),
                    entry.get("dispatch_request_id") if dispatch_ready else None,
-                   entry.get("city_campaign_key", ""))
+                   entry.get("city_campaign_key", ""),
+                   str(entry.get("last_review_workflow_run_id") or ""))
             due_groups.setdefault(key, []).append((queue_path, entry))
 
     processed_groups = 0
     for key, entries in sorted(due_groups.items()):
-        run_key, source_run_id, retry_round, existing_request_id, city_campaign_key = key
+        (run_key, source_run_id, retry_round, existing_request_id, city_campaign_key,
+         retry_source_review_run_id) = key
         entries.sort(key=lambda item: item[1]["candidate_id"])
         for start in range(0, len(entries), MAX_CANDIDATES_PER_DISPATCH):
             chunk = entries[start:start + MAX_CANDIDATES_PER_DISPATCH]
@@ -172,6 +178,7 @@ def process(workspace: Path, repository: str, token: str, ref: str, *, dispatch_
                 "candidate_ids": candidate_ids,
                 "retry_request_id": request_id,
                 "city_campaign_key": city_campaign_key,
+                "retry_source_review_run_id": retry_source_review_run_id,
             }
             if not dispatch_ready:
                 stamp = iso_now()

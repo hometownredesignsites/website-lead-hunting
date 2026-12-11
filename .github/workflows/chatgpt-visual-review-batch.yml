@@ -46,6 +46,11 @@ on:
         required: false
         default: ""
         type: string
+      retry_source_review_run_id:
+        description: "Managed by the retry scheduler; run whose exact captures should be reused"
+        required: false
+        default: ""
+        type: string
       city_campaign_key:
         description: "Managed by the city-upload campaign coordinator"
         required: false
@@ -75,6 +80,7 @@ jobs:
       source_run_id: ${{ steps.validate.outputs.source_run_id }}
       retry_round: ${{ steps.validate.outputs.retry_round }}
       retry_request_id: ${{ steps.validate.outputs.retry_request_id }}
+      retry_source_review_run_id: ${{ steps.validate.outputs.retry_source_review_run_id }}
       city_campaign_key: ${{ steps.validate.outputs.city_campaign_key }}
     steps:
       - name: Check out repository
@@ -109,6 +115,7 @@ jobs:
           REVIEW_SOURCE_RUN_ID: ${{ inputs.review_source_run_id }}
           AUTOMATIC_RETRY_ROUND: ${{ inputs.automatic_retry_round }}
           RETRY_REQUEST_ID: ${{ inputs.retry_request_id }}
+          RETRY_SOURCE_REVIEW_RUN_ID: ${{ inputs.retry_source_review_run_id }}
           CITY_CAMPAIGN_KEY: ${{ inputs.city_campaign_key }}
         run: |
           if ! [[ "$REVIEW_RUN_KEY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
@@ -127,6 +134,10 @@ jobs:
             echo "retry_request_id contains invalid characters" >&2
             exit 1
           fi
+          if [[ -n "$RETRY_SOURCE_REVIEW_RUN_ID" ]] && ! [[ "$RETRY_SOURCE_REVIEW_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "retry_source_review_run_id must be a numeric GitHub Actions run ID" >&2
+            exit 1
+          fi
           if [[ "$AUTOMATIC_RETRY_ROUND" == "0" && -n "$RETRY_REQUEST_ID" ]] || \
              [[ "$AUTOMATIC_RETRY_ROUND" != "0" && -z "$RETRY_REQUEST_ID" ]]; then
             echo "automatic retry round and request ID must be provided together" >&2
@@ -140,6 +151,7 @@ jobs:
           echo "source_run_id=$REVIEW_SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "retry_round=$AUTOMATIC_RETRY_ROUND" >> "$GITHUB_OUTPUT"
           echo "retry_request_id=$RETRY_REQUEST_ID" >> "$GITHUB_OUTPUT"
+          echo "retry_source_review_run_id=$RETRY_SOURCE_REVIEW_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "city_campaign_key=$CITY_CAMPAIGN_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Build bounded candidate matrix
@@ -295,6 +307,17 @@ jobs:
           run-id: ${{ needs.plan.outputs.source_run_id }}
           path: artifacts/lead-hunt-source/runs/${{ needs.plan.outputs.run_key }}
 
+      - name: Download prior candidate captures for automatic retry
+        if: inputs.retry_source_review_run_id != '' && matrix.recapture_screenshots != true
+        id: prior_review_artifact
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: visual-review-${{ inputs.retry_source_review_run_id }}-${{ matrix.candidate_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retry_source_review_run_id }}
+          path: artifacts/prior-visual-review/${{ matrix.candidate_id }}
+
       - name: Recapture desktop and mobile pages after an uncertain assessment
         id: recapture
         if: matrix.recapture_screenshots == true && inputs.local_capture_dir == ''
@@ -324,6 +347,7 @@ jobs:
           RECAPTURE_REQUIRED: ${{ matrix.recapture_screenshots }}
           RECAPTURE_OUTCOME: ${{ steps.recapture.outcome }}
           LOCAL_CAPTURE_DIR: ${{ inputs.local_capture_dir }}
+          PRIOR_REVIEW_ARTIFACT_OUTCOME: ${{ steps.prior_review_artifact.outcome }}
         run: |
           ARTIFACT_RUN_DIR="artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY"
           if [[ ! -f "$ARTIFACT_RUN_DIR/CANDIDATE_LEDGER.jsonl" ]]; then
@@ -332,7 +356,14 @@ jobs:
           fi
           prepare_args=()
           RECAPTURE_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/recaptured"
-          if [[ -n "$LOCAL_CAPTURE_DIR" ]]; then
+          PRIOR_REVIEW_DIR="artifacts/prior-visual-review/$REVIEW_CANDIDATE_ID/website-review"
+          CURRENT_REVIEW_DIR="artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID/website-review"
+          if [[ "$PRIOR_REVIEW_ARTIFACT_OUTCOME" == "success" && -d "$PRIOR_REVIEW_DIR" && "$RECAPTURE_REQUIRED" != "true" ]]; then
+            echo "Reusing the prior review's exact captures so validated replicates remain tied to the same evidence."
+            mkdir -p "$CURRENT_REVIEW_DIR"
+            cp -a "$PRIOR_REVIEW_DIR/." "$CURRENT_REVIEW_DIR/"
+            exit 0
+          elif [[ -n "$LOCAL_CAPTURE_DIR" ]]; then
             if [[ ! "$LOCAL_CAPTURE_DIR" =~ ^[A-Za-z0-9._/-]+$ || "$LOCAL_CAPTURE_DIR" == /* || "$LOCAL_CAPTURE_DIR" == *..* ]]; then
               echo "local_capture_dir must be a safe repository-relative path" >&2
               exit 1
