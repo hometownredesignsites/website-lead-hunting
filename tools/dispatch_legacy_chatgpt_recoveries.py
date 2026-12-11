@@ -100,17 +100,17 @@ def source_assessment_complete(queue_path: Path, candidate: dict) -> bool:
 
 
 def reconcile_latest_failed_capture(queue: dict, queue_path: Path,
-                                    repository: str, ref: str, token: str) -> None:
+                                    repository: str, ref: str, token: str) -> bool:
     """Requeue the latest dispatched site only when its capture job failed."""
     history = queue.get("dispatch_history") or []
     if not history:
-        return
+        return False
     latest = history[-1]
     candidate_id = latest.get("candidate_id")
     candidate = next((entry for entry in queue.get("entries", [])
                       if entry.get("candidate_id") == candidate_id), None)
     if not candidate or candidate.get("status") != "dispatched":
-        return
+        return False
     expected_name = f"Legacy recovery {queue.get('queue_key')} — {candidate.get('business_name')}"
     try:
         runs = github_json(token,
@@ -121,22 +121,22 @@ def reconcile_latest_failed_capture(queue: dict, queue_path: Path,
                     and run.get("created_at")
                     and parse_time(run["created_at"]) >= parse_time(str(latest.get("dispatched_at") or ""))]
         if not matching:
-            return
+            return False
         run = max(matching, key=lambda item: item.get("created_at") or "")
         if run.get("status") != "completed" or run.get("conclusion") != "failure":
-            return
+            return False
         jobs = github_json(token,
             f"/repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
         capture_failed = any(job.get("name") == "capture"
                              and job.get("conclusion") == "failure"
                              for job in jobs.get("jobs", []))
         if not capture_failed:
-            return
+            return False
         if source_assessment_complete(queue_path, candidate):
             candidate.update({"status": "completed", "completed_at": now_utc().isoformat(timespec="seconds"),
                               "completion_source": "valid completed assessment in source candidate ledger"})
             print(f"Skipped retry for {candidate['business_name']}; its source ledger already has a completed assessment.")
-            return
+            return True
         retries = int(candidate.get("capture_retry_count", 0)) + 1
         candidate["capture_retry_count"] = retries
         candidate["last_capture_failure_run_id"] = str(run.get("id"))
@@ -153,12 +153,15 @@ def reconcile_latest_failed_capture(queue: dict, queue_path: Path,
             candidate["status"] = "failed"
             candidate["failed_at"] = now_utc().isoformat(timespec="seconds")
             print(f"Stopped retries for {candidate['business_name']} after {MAX_CAPTURE_RETRIES} capture retries.")
+        return True
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"Could not reconcile the most recent recovery capture: {exc}", file=sys.stderr)
+        return False
 
 
-def skip_completed_queued_entries(queue: dict, queue_path: Path) -> None:
+def skip_completed_queued_entries(queue: dict, queue_path: Path) -> bool:
     """Mark already completed source assessments so they do not consume a dispatch."""
+    changed = False
     for candidate in queue.get("entries", []):
         if candidate.get("status") != "queued":
             continue
@@ -167,8 +170,10 @@ def skip_completed_queued_entries(queue: dict, queue_path: Path) -> None:
                 candidate.update({"status": "completed", "completed_at": now_utc().isoformat(timespec="seconds"),
                                   "completion_source": "valid completed assessment in source candidate ledger"})
                 print(f"Skipping {candidate['business_name']}; its source ledger already has a completed assessment.")
+                changed = True
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"Could not verify source assessment for {candidate.get('business_name')}: {exc}", file=sys.stderr)
+    return changed
 
 
 def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run: bool = False) -> bool:
@@ -176,9 +181,12 @@ def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run:
     interval_hours = int(queue.get("rate_limit_hours", 1))
     if interval_hours < 1:
         raise ValueError("rate_limit_hours must be at least 1")
+    queue_changed = False
     if not dry_run:
-        reconcile_latest_failed_capture(queue, queue_path, repository, ref, token)
-    skip_completed_queued_entries(queue, queue_path)
+        queue_changed = reconcile_latest_failed_capture(queue, queue_path, repository, ref, token)
+    queue_changed = skip_completed_queued_entries(queue, queue_path) or queue_changed
+    if queue_changed and not dry_run:
+        queue_path.write_text(json.dumps(queue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     last_dispatched = parse_time(queue.get("last_dispatched_at"))
     current = now_utc()
     if last_dispatched and current < last_dispatched + timedelta(hours=interval_hours):
