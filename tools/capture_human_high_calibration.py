@@ -53,7 +53,37 @@ def candidate_id(index: int, host: str, label: str = "high") -> str:
 
 async def capture(page, url: str, path: Path, width: int, height: int) -> dict:
     await page.set_viewport_size({"width": width, "height": height})
-    response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    response = None
+    navigation_attempts = 0
+    domcontentloaded = False
+    for attempt in range(3):
+        navigation_attempts = attempt + 1
+        try:
+            # Waiting for the main response commit avoids hanging on third-party
+            # scripts that prevent DOMContentLoaded from firing. Give the page
+            # a bounded chance to finish parsing, then retry transient stalls.
+            response = await page.goto(url, wait_until="commit", timeout=20000)
+            if response is None:
+                raise RuntimeError("Website navigation returned no main-document response")
+            if response.status == 429 or response.status >= 500:
+                raise RuntimeError(f"Website returned HTTP {response.status} during screenshot capture")
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                domcontentloaded = True
+            except Exception:
+                ready_state = await page.evaluate("() => document.readyState")
+                if ready_state not in {"interactive", "complete"}:
+                    raise RuntimeError(
+                        "Main document committed, but remained in the loading state "
+                        "after the bounded DOMContentLoaded wait."
+                    )
+            break
+        except Exception as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Website navigation did not stabilize after {navigation_attempts} attempts: {exc}"
+                ) from exc
+            await page.wait_for_timeout(1000 * (2 ** attempt))
     await page.wait_for_timeout(900)
     try:
         await page.evaluate("""async () => {
@@ -81,6 +111,8 @@ async def capture(page, url: str, path: Path, width: int, height: int) -> dict:
     return {"status": "saved", "path": path.resolve().relative_to(Path.cwd().resolve()).as_posix(), "mode": mode,
             "http_status": response.status if response else None,
             "final_url": page.url, "viewport": {"width": width, "height": height},
+            "navigation_attempts": navigation_attempts,
+            "domcontentloaded": domcontentloaded,
             "page_flow": await inspect_page_flow(page)}
 
 
