@@ -748,7 +748,8 @@ jobs:
           CHATGPT_STATUS: ${{ steps.envelope.outputs.chatgpt_status }}
           NIM_STATUS: ${{ steps.envelope.outputs.nim_status }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
-        run: echo "Candidate $REVIEW_CANDIDATE_ID: overall=$REVIEW_STATUS, ChatGPT=$CHATGPT_STATUS, NIM=$NIM_STATUS; provider-specific statuses and diagnostics are in the candidate artifact."
+        run: >-
+          echo "Candidate $REVIEW_CANDIDATE_ID: overall=$REVIEW_STATUS, ChatGPT=$CHATGPT_STATUS, NIM=$NIM_STATUS; provider-specific statuses and diagnostics are in the candidate artifact."
 
   merge_reviews:
     needs: [plan, review_site]
