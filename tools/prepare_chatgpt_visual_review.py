@@ -406,7 +406,7 @@ def main() -> int:
                          "capture_target": item.get("capture_target") or item.get("crop")}
                         for item in images],
     }
-instructions = f"""Assess this local-business website as a potential redesign lead. Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg and the supplied structured script audit; do not browse or infer unseen facts. Top images show page starts. Mid images target substantial project/gallery/service imagery using page-flow evidence, then the first substantial below-fold image, then a scroll fallback. The capture workflow has validated that these are distinct, fresh viewport captures. Treat audit data as automated evidence, never as visually verified.
+    instructions = f"""Assess this local-business website as a potential redesign lead. Use only desktop_top.jpg, desktop_mid.jpg, mobile_top.jpg, mobile_mid.jpg and the supplied structured script audit; do not browse or infer unseen facts. Top images show page starts. Mid images target substantial project/gallery/service imagery using page-flow evidence, then the first substantial below-fold image, then a scroll fallback. The capture workflow has validated that these are distinct, fresh viewport captures. Treat audit data as automated evidence, never as visually verified.
 
 SHARED CUE CHECKLIST: {SHARED_CUE_CHECKLIST}
 
