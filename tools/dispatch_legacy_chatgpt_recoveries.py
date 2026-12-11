@@ -10,9 +10,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 API_ROOT = "https://api.github.com"
 WORKFLOW_FILE = "direct-url-visual-assessment.yml"
+MAX_CAPTURE_RETRIES = 2
 
 
 def now_utc() -> datetime:
@@ -53,11 +55,130 @@ def dispatch(token: str, repository: str, ref: str, queue_key: str, candidate: d
             raise RuntimeError(f"GitHub workflow dispatch returned HTTP {response.status}")
 
 
+def github_json(token: str, endpoint: str) -> dict:
+    request = urllib.request.Request(
+        f"{API_ROOT}{endpoint}",
+        headers={"Accept": "application/vnd.github+json",
+                 "Authorization": f"Bearer {token}",
+                 "X-GitHub-Api-Version": "2022-11-28",
+                 "User-Agent": "website-lead-hunting-legacy-recovery-dispatcher"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def normalized_host(value: str) -> str:
+    return (urlsplit(value.strip()).hostname or "").casefold().removeprefix("www.")
+
+
+def source_assessment_complete(queue_path: Path, candidate: dict) -> bool:
+    """Check the source candidate record before retrying or selecting a queued site."""
+    source_run_key = str(candidate.get("source_run_key") or "")
+    if not source_run_key:
+        return False
+    repo_root = queue_path.resolve().parents[2]
+    ledger_path = repo_root / "runs" / source_run_key / "CANDIDATE_LEDGER.jsonl"
+    if not ledger_path.is_file():
+        return False
+    target_host = normalized_host(str(candidate.get("website_url") or ""))
+    if not target_host:
+        return False
+    for line in ledger_path.read_text(encoding="utf-8-sig").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        row_host = normalized_host(str(row.get("canonical_url") or row.get("final_url") or ""))
+        if row_host != target_host:
+            continue
+        review = row.get("chatgpt_visual_review") or {}
+        if (review.get("status") == "passed"
+                and review.get("scorecard_validation_status") == "valid"
+                and review.get("site_outcome") in {"pass", "medium", "high"}
+                and review.get("replicates_completed", 3) == 3):
+            return True
+    return False
+
+
+def reconcile_latest_failed_capture(queue: dict, queue_path: Path,
+                                    repository: str, ref: str, token: str) -> None:
+    """Requeue the latest dispatched site only when its capture job failed."""
+    history = queue.get("dispatch_history") or []
+    if not history:
+        return
+    latest = history[-1]
+    candidate_id = latest.get("candidate_id")
+    candidate = next((entry for entry in queue.get("entries", [])
+                      if entry.get("candidate_id") == candidate_id), None)
+    if not candidate or candidate.get("status") != "dispatched":
+        return
+    expected_name = f"Legacy recovery {queue.get('queue_key')} — {candidate.get('business_name')}"
+    try:
+        runs = github_json(token,
+            f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
+            f"?branch={ref}&event=workflow_dispatch&per_page=100")
+        matching = [run for run in runs.get("workflow_runs", [])
+                    if run.get("name") == expected_name
+                    and run.get("created_at")
+                    and parse_time(run["created_at"]) >= parse_time(str(latest.get("dispatched_at") or ""))]
+        if not matching:
+            return
+        run = max(matching, key=lambda item: item.get("created_at") or "")
+        if run.get("status") != "completed" or run.get("conclusion") != "failure":
+            return
+        jobs = github_json(token,
+            f"/repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
+        capture_failed = any(job.get("name") == "capture"
+                             and job.get("conclusion") == "failure"
+                             for job in jobs.get("jobs", []))
+        if not capture_failed:
+            return
+        if source_assessment_complete(queue_path, candidate):
+            candidate.update({"status": "completed", "completed_at": now_utc().isoformat(timespec="seconds"),
+                              "completion_source": "valid completed assessment in source candidate ledger"})
+            print(f"Skipped retry for {candidate['business_name']}; its source ledger already has a completed assessment.")
+            return
+        retries = int(candidate.get("capture_retry_count", 0)) + 1
+        candidate["capture_retry_count"] = retries
+        candidate["last_capture_failure_run_id"] = str(run.get("id"))
+        candidate["last_capture_failure_url"] = run.get("html_url")
+        candidate["last_capture_failure_at"] = run.get("updated_at")
+        if retries <= MAX_CAPTURE_RETRIES:
+            candidate["status"] = "queued"
+            candidate["retry_reason"] = (
+                f"Capture job {run.get('id')} failed before visual assessment; "
+                f"retry {retries}/{MAX_CAPTURE_RETRIES} after the one-site-per-hour rate gate."
+            )
+            print(f"Requeued {candidate['business_name']} after its failed capture; hourly rate gate remains in effect.")
+        else:
+            candidate["status"] = "failed"
+            candidate["failed_at"] = now_utc().isoformat(timespec="seconds")
+            print(f"Stopped retries for {candidate['business_name']} after {MAX_CAPTURE_RETRIES} capture retries.")
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"Could not reconcile the most recent recovery capture: {exc}", file=sys.stderr)
+
+
+def skip_completed_queued_entries(queue: dict, queue_path: Path) -> None:
+    """Mark already completed source assessments so they do not consume a dispatch."""
+    for candidate in queue.get("entries", []):
+        if candidate.get("status") != "queued":
+            continue
+        try:
+            if source_assessment_complete(queue_path, candidate):
+                candidate.update({"status": "completed", "completed_at": now_utc().isoformat(timespec="seconds"),
+                                  "completion_source": "valid completed assessment in source candidate ledger"})
+                print(f"Skipping {candidate['business_name']}; its source ledger already has a completed assessment.")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Could not verify source assessment for {candidate.get('business_name')}: {exc}", file=sys.stderr)
+
+
 def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run: bool = False) -> bool:
     queue = json.loads(queue_path.read_text(encoding="utf-8-sig"))
     interval_hours = int(queue.get("rate_limit_hours", 1))
     if interval_hours < 1:
         raise ValueError("rate_limit_hours must be at least 1")
+    if not dry_run:
+        reconcile_latest_failed_capture(queue, queue_path, repository, ref, token)
+    skip_completed_queued_entries(queue, queue_path)
     last_dispatched = parse_time(queue.get("last_dispatched_at"))
     current = now_utc()
     if last_dispatched and current < last_dispatched + timedelta(hours=interval_hours):
@@ -80,6 +201,7 @@ def process(queue_path: Path, repository: str, ref: str, token: str, *, dry_run:
     candidate["status"] = "dispatched"
     candidate["dispatched_at"] = dispatched_at
     candidate["dispatch_workflow"] = WORKFLOW_FILE
+    candidate["dispatch_attempt"] = int(candidate.get("capture_retry_count", 0)) + 1
     queue["last_dispatched_at"] = dispatched_at
     queue.setdefault("dispatch_history", []).append({
         "candidate_id": candidate["candidate_id"],
