@@ -308,7 +308,7 @@ jobs:
           path: artifacts/lead-hunt-source/runs/${{ needs.plan.outputs.run_key }}
 
       - name: Download prior candidate captures for automatic retry
-        if: inputs.retry_source_review_run_id != '' && matrix.recapture_screenshots != true
+        if: inputs.retry_source_review_run_id != ''
         id: prior_review_artifact
         uses: actions/download-artifact@v7
         continue-on-error: true
@@ -588,12 +588,20 @@ jobs:
           REVIEW_RUN_KEY: ${{ needs.plan.outputs.run_key }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           SKIP_NIM_ON_HIGH: ${{ inputs.SkipNimOnHigh }}
+          PRIOR_REVIEW_RUN_ID: ${{ inputs.retry_source_review_run_id }}
+          PRIOR_REVIEW_ARTIFACT_OUTCOME: ${{ steps.prior_review_artifact.outcome }}
         run: |
+          nim_args=()
+          if [[ "$PRIOR_REVIEW_ARTIFACT_OUTCOME" == "success" ]]; then
+            nim_args+=(--prior-screenshots-dir "artifacts/prior-visual-review/$REVIEW_CANDIDATE_ID/nim-screenshots")
+            nim_args+=(--prior-run-id "$PRIOR_REVIEW_RUN_ID")
+          fi
           python tools/run_nim_visual_review.py \
             --run-dir "artifacts/lead-hunt-source/runs/$REVIEW_RUN_KEY" \
             --candidate-id "$REVIEW_CANDIDATE_ID" \
             --review-dir "artifacts/chatgpt-visual-review/$REVIEW_CANDIDATE_ID" \
-            --skip-nim-on-high "$SKIP_NIM_ON_HIGH"
+            --skip-nim-on-high "$SKIP_NIM_ON_HIGH" \
+            "${nim_args[@]}"
 
       - name: Save NIM's three replicates to its comparison ledger
         if: steps.nim.outputs.nim_status == 'completed'

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aggregate_visual_review_replicates import aggregate as aggregate_replicates
 import nim_visual_cue_calibration_v9 as v9_cues
@@ -153,8 +154,8 @@ def nim_replicate_review(candidate_id: str, item: dict,
     }
 
 
-def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
-                            review_dir: Path) -> tuple[Path, dict]:
+def capture_nim_screenshots_fresh(run_dir: Path, candidate_id: str, candidate: dict,
+                                  review_dir: Path) -> tuple[Path, dict]:
     """Capture the staged-scroll and text-detail NIM set without changing ChatGPT's four views."""
     def run_capture(command: list[str], label: str) -> None:
         completed = subprocess.run(command, check=False, env=env,
@@ -333,6 +334,115 @@ def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
     return screenshots_dir, manifest
 
 
+def _normalized_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def reuse_prior_nim_screenshots(prior_screenshots_dir: Path, candidate_id: str,
+                                candidate: dict, review_dir: Path,
+                                fresh_capture_error: Exception,
+                                prior_run_id: str | None = None) -> tuple[Path, dict]:
+    """Copy a complete, same-site NIM capture set from a prior retry artifact."""
+    source_dir = prior_screenshots_dir.resolve()
+    if source_dir.parent.name != candidate_id:
+        raise ValueError("Prior NIM screenshot artifact belongs to a different candidate.")
+    manifest_path = source_dir / "input-manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Prior NIM capture manifest is missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected_host = _normalized_host(str(candidate.get("final_url") or candidate.get("canonical_url") or ""))
+    if not expected_host:
+        raise ValueError("Candidate does not include a usable public URL for prior NIM screenshot validation.")
+    recapture = manifest.get("recapture_manifest") or {}
+    captures = {item.get("viewport"): item for item in recapture.get("screenshots", [])
+                if isinstance(item, dict)}
+    for viewport in ("desktop", "mobile"):
+        capture = captures.get(viewport) or {}
+        if (capture.get("status") != "captured"
+                or not (capture.get("scroll_validation") or {}).get("verified")
+                or _normalized_host(str(capture.get("final_url") or "")) != expected_host):
+            raise ValueError(f"Prior NIM {viewport} capture is incomplete, unverified, or for a different site.")
+    if not isinstance(manifest.get("mobile_navigation_audit"), dict):
+        raise ValueError("Prior NIM manifest is missing its mobile navigation audit.")
+    if not isinstance(manifest.get("desktop_scroll_capture"), dict):
+        raise ValueError("Prior NIM manifest is missing its staged desktop scroll audit.")
+    sequences = {item.get("viewport"): item for item in manifest.get("scroll_sequence", [])
+                 if isinstance(item, dict)}
+    for viewport in ("desktop", "mobile"):
+        if len((sequences.get(viewport) or {}).get("frames", [])) != 4:
+            raise ValueError(f"Prior NIM manifest is missing its four-frame {viewport} scroll sequence.")
+
+    required_files = {
+        "desktop_top": "desktop_top.jpg", "desktop_mid": "desktop_mid.jpg",
+        "desktop_lower": "desktop_lower.jpg", "desktop_bottom": "desktop_bottom.jpg",
+        "mobile_top": "mobile_top.jpg", "mobile_mid": "mobile_mid.jpg",
+        "mobile_lower": "mobile_lower.jpg", "mobile_bottom": "mobile_bottom.jpg",
+        "desktop_scroll": "desktop_scroll.jpg",
+        "desktop_scroll_sequence": "desktop_scroll_sequence.jpg",
+        "mobile_scroll_sequence": "mobile_scroll_sequence.jpg",
+        "desktop_bottom_text_detail": "desktop_bottom_text_detail.jpg",
+        "mobile_bottom_text_detail": "mobile_bottom_text_detail.jpg",
+    }
+    entries = {str(item.get("view")): item for item in manifest.get("images", [])
+               if isinstance(item, dict)}
+    missing = sorted(set(required_files) - set(entries))
+    if missing:
+        raise ValueError(f"Prior NIM screenshot manifest is incomplete; missing views: {', '.join(missing)}")
+
+    screenshots_dir = review_dir / "nim-screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    remapped_manifest = dict(manifest)
+    remapped_images = []
+    from PIL import Image
+    for view, filename in required_files.items():
+        source = (source_dir / filename).resolve()
+        if not source.is_relative_to(source_dir) or not source.is_file():
+            raise FileNotFoundError(f"Prior NIM screenshot is missing or outside its artifact directory: {filename}")
+        with Image.open(source) as image:
+            image.verify()
+        target = screenshots_dir / filename
+        shutil.copy2(source, target)
+        remapped_images.append({**entries[view], "path": str(target)})
+    remapped_manifest["images"] = remapped_images
+    remapped_manifest["capture_reuse"] = {
+        "used_prior_screenshots": True,
+        "reason": f"Fresh NIM capture failed: {type(fresh_capture_error).__name__}: {fresh_capture_error}",
+        "source_review_run_id": prior_run_id,
+        "source_artifact_directory": str(prior_screenshots_dir),
+        "candidate_id": candidate_id,
+        "validated_site_host": expected_host,
+    }
+    (screenshots_dir / "input-manifest.json").write_text(
+        json.dumps(remapped_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return screenshots_dir, remapped_manifest
+
+
+def capture_nim_screenshots(run_dir: Path, candidate_id: str, candidate: dict,
+                            review_dir: Path, prior_screenshots_dir: Path | None = None,
+                            prior_run_id: str | None = None) -> tuple[Path, dict]:
+    """Prefer fresh captures and fall back to a validated prior artifact on capture errors."""
+    try:
+        return capture_nim_screenshots_fresh(run_dir, candidate_id, candidate, review_dir)
+    except (RuntimeError, OSError, ValueError, json.JSONDecodeError,
+            subprocess.SubprocessError) as fresh_error:
+        if prior_screenshots_dir is None:
+            raise
+        try:
+            return reuse_prior_nim_screenshots(
+                prior_screenshots_dir, candidate_id, candidate, review_dir,
+                fresh_error, prior_run_id,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as fallback_error:
+            raise RuntimeError(
+                f"Fresh NIM capture failed ({type(fresh_error).__name__}: {fresh_error}); "
+                f"prior screenshots were unavailable or invalid ({type(fallback_error).__name__}: {fallback_error})."
+            ) from fresh_error
+
+
 def build_effective_replicates(review_dir: Path, candidate_id: str, result: dict,
                                nim: dict) -> tuple[dict, list[dict]]:
     """Keep ChatGPT successes in their slots and fill only failed slots with NIM."""
@@ -467,7 +577,8 @@ def summarize_page_flow(images: list[dict]) -> dict:
     return summary
 
 
-def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) -> dict:
+def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool,
+        prior_screenshots_dir: Path | None = None, prior_run_id: str | None = None) -> dict:
     result_path = review_dir / "website-review" / "review-result.json"
     envelope_path = review_dir / "review-envelope.json"
     result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else {
@@ -488,10 +599,13 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
         if not key:
             raise RuntimeError("NVIDIA_NIM_API_KEY is not configured as a GitHub Actions secret.")
         candidate = load_candidate(run_dir, candidate_id)
-        nim_dir, nim_manifest = capture_nim_screenshots(run_dir, candidate_id, candidate, review_dir)
-        # NIM uses a newly captured 390px mobile viewport. Replace any older
-        # page-flow measurements bundled with the lead-hunt candidate so the
-        # shared overflow scoring sees the same fresh geometry as the screenshots.
+        nim_dir, nim_manifest = capture_nim_screenshots(
+            run_dir, candidate_id, candidate, review_dir,
+            prior_screenshots_dir=prior_screenshots_dir,
+            prior_run_id=prior_run_id,
+        )
+        # Keep page-flow measurements aligned with whichever screenshot set is
+        # used, including a validated prior capture after a recapture failure.
         nim_candidate = dict(candidate)
         fresh_capture_manifest = nim_manifest.get("recapture_manifest") or {}
         fresh_page_flow = {
@@ -556,6 +670,8 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             mobile_navigation_audit,
         )
         nim["candidate_id"] = candidate_id
+        if nim_manifest.get("capture_reuse"):
+            nim["capture_reuse"] = nim_manifest["capture_reuse"]
         nim["views_used"] = [
             "desktop_top", "desktop_mid", "desktop_lower", "desktop_bottom",
             "mobile_top", "mobile_mid", "mobile_lower", "mobile_bottom",
@@ -651,6 +767,7 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool) 
             "final_verdict": result["site_outcome"],
             "final_scoring_provider": mixed_review.get("final_scoring_provider"),
             "nim_fallback_slots": fallback_map,
+            "capture_reuse": nim.get("capture_reuse"),
         }
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
@@ -667,9 +784,13 @@ def main() -> int:
     parser.add_argument("--candidate-id", required=True)
     parser.add_argument("--review-dir", type=Path, required=True)
     parser.add_argument("--skip-nim-on-high", choices=("true", "false"), required=True)
+    parser.add_argument("--prior-screenshots-dir", type=Path)
+    parser.add_argument("--prior-run-id")
     args = parser.parse_args()
     try:
-        outcome = run(args.run_dir, args.candidate_id, args.review_dir, args.skip_nim_on_high == "true")
+        outcome = run(args.run_dir, args.candidate_id, args.review_dir,
+                      args.skip_nim_on_high == "true", args.prior_screenshots_dir,
+                      args.prior_run_id)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"status={outcome['status']}\n")
