@@ -26,7 +26,7 @@ RESPONSIVE_NAVIGATION_MEDIUM_FLOOR = 50
 # visual evidence. Broken customer-facing images are scored as visual defects.
 TECHNICAL_SEVERITY_POINTS = {"none": 0, "minor": 1, "moderate": 5, "severe": 10}
 FACTOR_SOURCES = {
-    "hero_imagery": "screenshots", "image_quality": "screenshots",
+    "hero_imagery": "screenshots_and_script_audit", "image_quality": "screenshots",
     "design_freshness": "screenshots", "readability": "screenshots",
     "layout_mobile": "screenshots", "broken_images": "script_audit",
     "interactions": "script_audit",
@@ -38,7 +38,7 @@ SHARED_CUE_CHECKLIST = (
     "For every supported issue, identify the cue, screenshot filename or script-audit source, major page area, "
     "and concrete user impact. Python reports the deterministic point impact for each cue. If a cue is not shown, "
     "say `not visible in these captures`; do not convert unseen evidence into a clean/none finding. Use the "
-    "script audit for source-backed broken-image and copyright evidence."
+    "script audit for source-backed broken-image, failed hero-asset, and copyright evidence."
 )
 
 
@@ -148,6 +148,8 @@ def _source_matches(key: str, source) -> bool:
                "script_audit": {"script_audit", "script", "audit", "automated_audit"}}
     if value == "screenshots_and_script_audit":
         return True
+    if expected == "screenshots_and_script_audit":
+        return value in aliases["screenshots"]
     return value in aliases[expected]
 
 

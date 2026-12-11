@@ -528,7 +528,7 @@ async def page_metrics(page) -> dict:
       const headlineRect = headline ? bounds(headline) : null;
       const ctaRect = cta ? bounds(cta) : null;
       const media = [];
-      const pushMedia = (el, type, naturalWidth=0, naturalHeight=0, alt='') => {
+      const pushMedia = (el, type, naturalWidth=0, naturalHeight=0, alt='', resourceUrls=[]) => {
         const r = bounds(el), area = r.visibleWidth * r.visibleHeight;
         if (!area) return;
         const areaPercent = Math.round(area * 1000 / Math.max(1, viewport.width * viewport.height)) / 10;
@@ -542,6 +542,7 @@ async def page_metrics(page) -> dict:
         media.push({type, x:r.x, y:r.y, width:r.width, height:r.height,
           visibleWidth:r.visibleWidth, visibleHeight:r.visibleHeight, viewportAreaPercent:areaPercent,
           naturalWidth, naturalHeight, loaded, alt:(alt || '').trim().slice(0,180),
+          resource_urls: resourceUrls,
           relation_to_headline:relativeTo(r, headlineRect), relation_to_primary_cta:relativeTo(r, ctaRect),
           video_present:videoPresent, prominent});
       };
@@ -564,8 +565,11 @@ async def page_metrics(page) -> dict:
       for (const el of [document.body, ...document.querySelectorAll('body *')].slice(0, 1600)) {
         if (!visible(el)) continue;
         const background = getComputedStyle(el).backgroundImage;
-        if (background && background !== 'none' && /url\\s*\\(/i.test(background))
-          pushMedia(el, 'background_image');
+        if (background && background !== 'none' && /url\\s*\\(/i.test(background)) {
+          const resourceUrls = [...background.matchAll(/url\\((.*?)\\)/g)].map(match =>
+            match[1].trim().replace(/^['\"]|['\"]$/g, '')).filter(Boolean);
+          pushMedia(el, 'background_image', 0, 0, '', resourceUrls);
+        }
       }
       const prominentCount = media.filter(item => item.prominent).length;
       const heroMedia = {status: !headline ? 'uncertain' : prominentCount ? 'present' : 'absent',

@@ -603,7 +603,12 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool,
         review["nim_assessment"] = nim_assessment
         result["review"] = review
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        outcome = {"status": "passed", "nim_status": "skipped", "reason": "chatgpt_high"}
+        outcome = {
+            "status": "passed", "nim_status": "skipped", "reason": "chatgpt_high",
+            "final_score": review.get("visual_opportunity_score"),
+            "final_verdict": review.get("site_outcome", review.get("visual_verdict")),
+            "final_scoring_provider": "ChatGPT",
+        }
     else:
         key = os.environ.get("NVIDIA_NIM_API_KEY", "").strip()
         if not key:
@@ -724,10 +729,13 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool,
 
         chatgpt_aggregate = {
             "status": result.get("status"),
+            "review_execution_status": result.get("review_execution_status"),
+            "scorecard_validation_status": result.get("scorecard_validation_status"),
             "visual_opportunity_score": review.get("visual_opportunity_score"),
             "site_outcome": review.get("site_outcome"),
             "replicate_scores": review.get("replicate_scores"),
             "replicate_reviews": review.get("replicate_reviews"),
+            "errors": result.get("errors", []),
             "replicate_count_required": result.get("replicate_count_required", 3),
             "replicates_completed": result.get("replicates_completed"),
             "replicate_statuses": result.get("replicate_statuses"),
@@ -781,8 +789,27 @@ def run(run_dir: Path, candidate_id: str, review_dir: Path, skip_on_high: bool,
         }
 
     envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
-    envelope.update({"status": outcome["status"], "nim_status": outcome["nim_status"],
-                     "nim_reason": outcome.get("reason"), "nim_error": None})
+    chatgpt_status = envelope.get("chatgpt_status") or envelope.get("status") or "not_run"
+    chatgpt_failure_class = envelope.get("chatgpt_failure_class") or envelope.get("failure_class")
+    chatgpt_error = envelope.get("chatgpt_error") or envelope.get("error")
+    envelope.update({
+        # `status` remains the compatibility alias for the final overall result.
+        "status": outcome["status"],
+        "overall_status": outcome["status"],
+        "chatgpt_status": chatgpt_status,
+        "chatgpt_failure_class": chatgpt_failure_class if chatgpt_status != "passed" else None,
+        "chatgpt_error": chatgpt_error if chatgpt_status != "passed" else None,
+        "nim_status": outcome["nim_status"],
+        "nim_reason": outcome.get("reason"), "nim_error": None,
+        "nim_score": outcome.get("nim_score"),
+        "nim_verdict": outcome.get("nim_verdict"),
+        "nim_replicate_scores": outcome.get("nim_replicate_scores"),
+        "final_scoring_provider": outcome.get("final_scoring_provider"),
+        "final_score": outcome.get("final_score"),
+        "final_verdict": outcome.get("final_verdict"),
+    })
+    outcome["overall_status"] = outcome["status"]
+    outcome["chatgpt_status"] = chatgpt_status
     envelope_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(outcome))
     return outcome
@@ -804,6 +831,8 @@ def main() -> int:
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"status={outcome['status']}\n")
+                output.write(f"overall_status={outcome['overall_status']}\n")
+                output.write(f"chatgpt_status={outcome['chatgpt_status']}\n")
                 output.write(f"nim_status={outcome['nim_status']}\n")
         return 0
     except Exception as exc:
@@ -822,7 +851,14 @@ def main() -> int:
             review_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         envelope_path = args.review_dir / "review-envelope.json"
         envelope = json.loads(envelope_path.read_text(encoding="utf-8")) if envelope_path.is_file() else {}
-        envelope.update({"status": "retry-needed", "nim_status": "failed", "nim_error": f"{type(exc).__name__}: {exc}"})
+        chatgpt_status = envelope.get("chatgpt_status") or envelope.get("status") or "not_run"
+        chatgpt_failure_class = envelope.get("chatgpt_failure_class") or envelope.get("failure_class")
+        chatgpt_error = envelope.get("chatgpt_error") or envelope.get("error")
+        envelope.update({"status": "retry-needed", "overall_status": "retry-needed",
+                         "chatgpt_status": chatgpt_status,
+                         "chatgpt_failure_class": chatgpt_failure_class if chatgpt_status != "passed" else None,
+                         "chatgpt_error": chatgpt_error if chatgpt_status != "passed" else None,
+                         "nim_status": "failed", "nim_error": f"{type(exc).__name__}: {exc}"})
         envelope_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

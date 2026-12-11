@@ -538,6 +538,11 @@ jobs:
               if [[ "$terminal_status" == "passed" ]]; then
                 break
               fi
+              failure_class=$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("failure_class", ""))' "$SESSION_DIR/attempt-status.json")
+              if [[ "$failure_class" == "uncertain_visual_evidence" ]]; then
+                echo "Replicate $replicate is uncertain on these captures; another session with the same screenshots cannot resolve it. Deferring retry until fresh screenshots or evidence are available."
+                break
+              fi
               retryable=$(python -c 'import json,sys; print("true" if json.load(open(sys.argv[1], encoding="utf-8")).get("retryable") else "false")' "$SESSION_DIR/attempt-status.json")
               if [[ "$retryable" != "true" || "$session_attempt" -gt "$MAX_REPLICATE_RETRIES" ]]; then
                 break
@@ -646,7 +651,7 @@ jobs:
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
           PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
           SCROLL_VALIDATION_OUTCOME: ${{ steps.validate_scroll.outcome }}
-          REVIEW_OUTCOME: ${{ steps.nim.outputs.status || steps.review.outputs.status || steps.review.outcome }}
+          CHATGPT_STEP_OUTCOME: ${{ steps.review.outputs.status || steps.review.outcome }}
           SOURCE_ARTIFACT_OUTCOME: ${{ steps.source_artifact.outcome }}
         run: |
           python - <<'PY'
@@ -683,24 +688,48 @@ jobs:
                   preparation_error="Candidate screenshots could not be prepared from the source artifact.",
               )
               status, failure_class, error = decision["status"], decision["failure_class"], decision["error"]
+          nim_status = (review_envelope or {}).get("nim_status") or "not_run"
+          chatgpt_status = ((review_envelope or {}).get("chatgpt_status")
+                            or ((review_envelope or {}).get("status") if nim_status == "not_run" else None)
+                            or os.environ.get("CHATGPT_STEP_OUTCOME") or "not_run")
+          overall_status = ((review_envelope or {}).get("overall_status")
+                            or (review_envelope or {}).get("status") or status)
+          chatgpt_failure_class = ((review_envelope or {}).get("chatgpt_failure_class")
+                                   or ((review_envelope or {}).get("failure_class") if chatgpt_status != "passed" else None)
+                                   or (failure_class if chatgpt_status != "passed" else None))
+          chatgpt_error = ((review_envelope or {}).get("chatgpt_error")
+                           or ((review_envelope or {}).get("error") if chatgpt_status != "passed" else None)
+                           or (error if chatgpt_status != "passed" else None))
           envelope = {
               "candidate_id": candidate_id,
-              "status": status,
+              "status": overall_status,
+              "overall_status": overall_status,
               "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "source_artifact_outcome": os.environ.get("SOURCE_ARTIFACT_OUTCOME"),
               "prepare_outcome": os.environ.get("PREPARE_OUTCOME"),
-              "review_outcome": os.environ.get("REVIEW_OUTCOME"),
-              "failure_class": failure_class,
+              "chatgpt_status": chatgpt_status,
+              "chatgpt_failure_class": chatgpt_failure_class,
+              "chatgpt_error": chatgpt_error,
+              "retry_scope": ((review_envelope or {}).get("retry_scope")
+                              or ("fresh_screenshots_only" if chatgpt_failure_class == "uncertain_visual_evidence" else None)),
+              "failure_class": chatgpt_failure_class or failure_class,
               "attempts": attempts,
-              "error": error,
-              "nim_status": (review_envelope or {}).get("nim_status") if isinstance(review_envelope, dict) else None,
+              "error": error if overall_status != "passed" else None,
+              "nim_status": nim_status,
               "nim_error": (review_envelope or {}).get("nim_error") if isinstance(review_envelope, dict) else None,
               "nim_reason": (review_envelope or {}).get("nim_reason") if isinstance(review_envelope, dict) else None,
+              "nim_score": (review_envelope or {}).get("nim_score") if isinstance(review_envelope, dict) else None,
+              "nim_verdict": (review_envelope or {}).get("nim_verdict") if isinstance(review_envelope, dict) else None,
+              "final_scoring_provider": (review_envelope or {}).get("final_scoring_provider") if isinstance(review_envelope, dict) else None,
+              "final_score": (review_envelope or {}).get("final_score") if isinstance(review_envelope, dict) else None,
+              "final_verdict": (review_envelope or {}).get("final_verdict") if isinstance(review_envelope, dict) else None,
           }
           review_dir.mkdir(parents=True, exist_ok=True)
           (review_dir / "review-envelope.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"status={envelope['status']}\n")
+              output.write(f"chatgpt_status={envelope['chatgpt_status']}\n")
+              output.write(f"nim_status={envelope['nim_status']}\n")
           PY
 
       - name: Upload candidate review and diagnostics
@@ -713,11 +742,13 @@ jobs:
           retention-days: 7
 
       - name: Report this candidate review outcome
-        if: always() && steps.envelope.outputs.status != 'passed'
+        if: always() && (steps.envelope.outputs.status != 'passed' || steps.envelope.outputs.chatgpt_status != 'passed')
         env:
           REVIEW_STATUS: ${{ steps.envelope.outputs.status }}
+          CHATGPT_STATUS: ${{ steps.envelope.outputs.chatgpt_status }}
+          NIM_STATUS: ${{ steps.envelope.outputs.nim_status }}
           REVIEW_CANDIDATE_ID: ${{ matrix.candidate_id }}
-        run: echo "Candidate $REVIEW_CANDIDATE_ID ended with status $REVIEW_STATUS; its diagnostics and status are saved in the candidate artifact."
+        run: echo "Candidate $REVIEW_CANDIDATE_ID: overall=$REVIEW_STATUS, ChatGPT=$CHATGPT_STATUS, NIM=$NIM_STATUS; provider-specific statuses and diagnostics are in the candidate artifact."
 
   merge_reviews:
     needs: [plan, review_site]

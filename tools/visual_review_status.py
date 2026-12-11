@@ -80,7 +80,8 @@ def classify_attempt(
                 "status": RETRY,
                 "retryable": True,
                 "failure_class": "uncertain_visual_evidence",
-                "error": "The visual assessment returned an uncertain verdict; one delayed retry with fresh screenshots is warranted.",
+                "retry_scope": "fresh_screenshots_only",
+                "error": "The visual assessment returned an uncertain verdict. Another model session with the same screenshots cannot resolve this; retry only after fresh screenshots or evidence are available.",
             }
         return {"status": PASS, "retryable": False, "failure_class": None, "error": None}
 

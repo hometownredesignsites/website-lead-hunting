@@ -95,21 +95,72 @@ def merge(ledger_path: Path, results_dir: Path, candidate_ids: list[str],
             raise ValueError(f"Review artifact identity mismatch for {candidate_id}")
         result = envelope.get("result") or {}
         valid_result = isinstance(result, dict)
-        review = result.get("review") if valid_result else None
+        final_review = result.get("review") if valid_result else None
+        chatgpt_aggregate = (final_review.get("chatgpt_aggregate")
+                            if isinstance(final_review, dict) else None)
+        has_provider_comparison = isinstance(chatgpt_aggregate, dict)
+        if has_provider_comparison:
+            review = {
+                "candidate_id": candidate_id,
+                "visual_opportunity_score": chatgpt_aggregate.get("visual_opportunity_score"),
+                "site_outcome": chatgpt_aggregate.get("site_outcome", "uncertain"),
+                "replicate_scores": chatgpt_aggregate.get("replicate_scores"),
+                "replicate_reviews": chatgpt_aggregate.get("replicate_reviews"),
+                "replicate_count_required": chatgpt_aggregate.get("replicate_count_required", 3),
+                "replicates_completed": chatgpt_aggregate.get("replicates_completed"),
+                "replicate_statuses": chatgpt_aggregate.get("replicate_statuses"),
+                "successful_partial_replicates": chatgpt_aggregate.get("successful_partial_replicates", []),
+                "scorecard_validation_status": chatgpt_aggregate.get("scorecard_validation_status"),
+                "review_execution_status": chatgpt_aggregate.get("review_execution_status"),
+                "errors": chatgpt_aggregate.get("errors", []),
+            }
+            chatgpt_status = envelope.get("chatgpt_status") or chatgpt_aggregate.get("status") or "retry-needed"
+            status = chatgpt_status if chatgpt_status in {"passed", "failed", "retry-needed"} else "retry-needed"
+            result = {
+                "status": chatgpt_aggregate.get("status", status),
+                "review_execution_status": chatgpt_aggregate.get("review_execution_status"),
+                "scorecard_validation_status": chatgpt_aggregate.get("scorecard_validation_status"),
+                "site_outcome": chatgpt_aggregate.get("site_outcome", "uncertain"),
+                "errors": chatgpt_aggregate.get("errors", []),
+                "review": review,
+            }
+        else:
+            review = final_review
+            status = envelope.get("chatgpt_status") or envelope.get("status")
         uncertain_verdict = (
             isinstance(review, dict)
-            and review.get("visual_verdict", review.get("model_reported_visual_verdict")) == "uncertain"
+            and review.get("visual_verdict", review.get(
+                "model_reported_visual_verdict", review.get("site_outcome"))) == "uncertain"
         )
-        if uncertain_verdict and envelope.get("status") == "passed":
-            envelope["status"] = "retry-needed"
+        if uncertain_verdict and status == "passed":
+            status = "retry-needed"
             envelope["failure_class"] = "uncertain_visual_evidence"
-            envelope["error"] = envelope.get("error") or (
-                "The visual assessment returned an uncertain verdict; one delayed retry with fresh screenshots is warranted."
+            envelope["chatgpt_failure_class"] = "uncertain_visual_evidence"
+            envelope["retry_scope"] = "fresh_screenshots_only"
+            envelope["error"] = envelope.get("chatgpt_error") or envelope.get("error") or (
+                "The visual assessment returned an uncertain verdict; retry after fresh screenshots or evidence are available."
             )
-        successful = (envelope.get("status") == "passed" and valid_result
+        has_nim_record = (isinstance(final_review, dict)
+                          and isinstance(final_review.get("nim_assessment"), dict))
+        if has_provider_comparison or has_nim_record:
+            final_score = final_review.get("visual_opportunity_score") if isinstance(final_review, dict) else None
+            row["visual_review_comparison_last"] = {
+                "overall_status": envelope.get("overall_status") or envelope.get("status"),
+                "chatgpt_status": status,
+                "nim_status": envelope.get("nim_status") or (
+                    (final_review.get("nim_assessment") or {}).get("status") if has_nim_record else "not_run"),
+                "nim_score": envelope.get("nim_score"),
+                "nim_verdict": envelope.get("nim_verdict"),
+                "final_scoring_provider": final_review.get("final_scoring_provider", "ChatGPT"),
+                "final_score": final_score,
+                "final_verdict": final_review.get("site_outcome"),
+                "reviewed_at": envelope.get("completed_at") or now,
+                "review_workflow_run_id": str(review_run_id),
+            }
+        successful = (status == "passed" and valid_result
                       and result.get("status") == "passed"
                       and isinstance(review, dict) and review.get("candidate_id") == candidate_id)
-        status = "passed" if successful else envelope.get("status")
+        status = "passed" if successful else status
         if status not in {"failed", "retry-needed"}:
             status = "failed"
         if not successful and isinstance(result, dict) and result.get("status") == "failed":
@@ -130,8 +181,11 @@ def merge(ledger_path: Path, results_dir: Path, candidate_ids: list[str],
             "review_workflow_run_id": str(review_run_id),
             "automatic_retry_round": automatic_retry_round,
             "retry_request_id": retry_request_id or None,
-            "failure_class": envelope.get("failure_class"),
-            "error": envelope.get("error") or (result.get("errors") if valid_result else None),
+            "failure_class": (envelope.get("chatgpt_failure_class") if has_provider_comparison
+                              else envelope.get("failure_class")),
+            "retry_scope": envelope.get("retry_scope"),
+            "error": ((envelope.get("chatgpt_error") or envelope.get("error")) if has_provider_comparison
+                      else envelope.get("error")) or (result.get("errors") if valid_result else None),
         }
         if isinstance(envelope.get("attempts"), list):
             attempt["attempts"] = envelope["attempts"]

@@ -1034,6 +1034,14 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
                   for item in http_anchor_records]
 
     resource_events = [item for item in observer.responses if item.get("resource_type") != "document"]
+    failed_image_resources = [
+        {"url": item.get("url"), "final_url": item.get("final_url"),
+         "status": item.get("status"), "resource_type": item.get("resource_type"),
+         "source": "browser_response"}
+        for item in resource_events
+        if item.get("resource_type") == "image"
+        and isinstance(item.get("status"), int) and item["status"] >= 400
+    ]
     failed_events = [item for item in observer.failures if item.get("resource_type") in {"image", "stylesheet", "script", "font", "media"}]
     raw_http_resources = [item for item in facts.get("resources", []) if _is_http(item.get("declared_url", "")) or _is_http(item.get("current_url", ""))]
     insecure_resources = []
@@ -1380,6 +1388,7 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
         "http_links_and_resources": {"status": "issues_found" if http_status == "issues_found" else "clear",
             "http_link_count": len(http_anchor_records), "http_links": http_links[:300],
             "insecure_resource_count": len(insecure_resources), "insecure_resources": insecure_resources[:150],
+            "failed_image_resources": failed_image_resources[:100],
             "insecure_resources_truncated": len(insecure_resources) > 150,
             "network_observed_http_resources": network_http_resources[:100],
             "checked_link_limit_reached": len(selected) > MAX_LINK_CHECKS},
