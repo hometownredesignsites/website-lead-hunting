@@ -358,18 +358,44 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             await page.keyboard.press("PageDown")
             await page.wait_for_timeout(400)
         async def measure_scroll_state() -> dict:
-            return await page.evaluate("""() => {
-                const root = document.scrollingElement || document.documentElement;
-                const nested = Array.from(document.querySelectorAll('*'))
-                    .filter(el => el.scrollHeight > el.clientHeight + 40 &&
-                        ['auto', 'scroll'].includes(getComputedStyle(el).overflowY))
-                    .map(el => ({top: el.scrollTop, max: el.scrollHeight - el.clientHeight,
-                        tag: el.tagName.toLowerCase(), id: el.id || '',
-                        className: typeof el.className === 'string' ? el.className.slice(0, 120) : ''}))
-                    .filter(item => item.max > 0);
-                return {windowY: window.scrollY, rootY: root.scrollTop,
-                    nested, rootMax: Math.max(0, root.scrollHeight - root.clientHeight)};
-            }""")
+            # Wheel/keyboard input can scroll a cross-origin iframe even when
+            # the main document itself stays at y=0. Inspect every Playwright
+            # frame so validation measures the same browsing context the user
+            # can see, rather than rejecting a visibly scrolled screenshot.
+            frame_states = []
+            for frame in page.frames:
+                try:
+                    state = await frame.evaluate("""() => {
+                        const roots = [document.scrollingElement,
+                            document.documentElement, document.body].filter(Boolean);
+                        const uniqueRoots = [...new Set(roots)];
+                        const rootMax = Math.max(0, ...uniqueRoots.map(el =>
+                            el.scrollHeight - el.clientHeight));
+                        const rootY = Math.max(0, ...uniqueRoots.map(el => el.scrollTop));
+                        const nested = Array.from(document.querySelectorAll('*'))
+                            .filter(el => el.scrollHeight > el.clientHeight + 40 &&
+                                ['auto', 'scroll'].includes(getComputedStyle(el).overflowY))
+                            .map(el => ({top: el.scrollTop, max: el.scrollHeight - el.clientHeight,
+                                tag: el.tagName.toLowerCase(), id: el.id || '',
+                                className: typeof el.className === 'string' ? el.className.slice(0, 120) : ''}))
+                            .filter(item => item.max > 0);
+                        return {windowY: window.scrollY, rootY, nested, rootMax};
+                    }""")
+                    frame_states.append({"url": frame.url, "name": frame.name, **state})
+                except Exception:
+                    # Frames may detach or navigate while capture is running.
+                    continue
+
+            return {
+                "frames": frame_states,
+                "windowY": max((int(item.get("windowY") or 0) for item in frame_states), default=0),
+                "rootY": max((int(item.get("rootY") or 0) for item in frame_states), default=0),
+                "rootMax": max((int(item.get("rootMax") or 0) for item in frame_states), default=0),
+                "nested": [
+                    {"frame_url": item["url"], **nested}
+                    for item in frame_states for nested in item.get("nested", [])
+                ],
+            }
 
         def scroll_depth(state: dict) -> int:
             return max(
@@ -427,23 +453,37 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
         methods_used = [item["method"] for item in observed_positions
                         if item.get("method") != "screenshot-capture"]
         await page.screenshot(path=str(mid_target), full_page=False, animations="disabled", timeout=45000)
-        lower_scroll_px = int(max(0, capture_state.get("rootMax") or 0) * 0.72)
-        if lower_scroll_px:
-            await page.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", lower_scroll_px)
-        else:
-            for _ in range(4):
-                await page.keyboard.press("PageDown")
-                await page.wait_for_timeout(150)
+        # Continue with user-like input instead of calling window.scrollTo on
+        # the top frame: the active scroll owner may be an embedded frame.
+        for _ in range(4):
+            before = await measure_scroll_state()
+            await page.keyboard.press("PageDown")
+            await page.wait_for_timeout(200)
+            lower_state = await measure_scroll_state()
+            if scroll_depth(lower_state) > scroll_depth(before):
+                break
+            await page.mouse.move(viewport["width"] // 2, viewport["height"] // 2)
+            await page.mouse.wheel(0, int(viewport["height"] * 0.8))
+            await page.wait_for_timeout(200)
+            lower_state = await measure_scroll_state()
+            if scroll_depth(lower_state) > scroll_depth(before):
+                break
         await page.wait_for_timeout(400)
         lower_state = await measure_scroll_state()
         await page.screenshot(path=str(lower_target), full_page=False, animations="disabled", timeout=45000)
-        bottom_scroll_px = int(lower_state.get("rootMax") or 0)
-        if bottom_scroll_px:
-            await page.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", bottom_scroll_px)
-        else:
-            for _ in range(4):
-                await page.keyboard.press("PageDown")
-                await page.wait_for_timeout(150)
+        for _ in range(4):
+            before = await measure_scroll_state()
+            await page.keyboard.press("PageDown")
+            await page.wait_for_timeout(200)
+            bottom_state = await measure_scroll_state()
+            if scroll_depth(bottom_state) > scroll_depth(before):
+                continue
+            await page.mouse.move(viewport["width"] // 2, viewport["height"] // 2)
+            await page.mouse.wheel(0, int(viewport["height"] * 0.8))
+            await page.wait_for_timeout(200)
+            bottom_state = await measure_scroll_state()
+            if scroll_depth(bottom_state) <= scroll_depth(before):
+                break
         await page.wait_for_timeout(400)
         bottom_state = await measure_scroll_state()
         await page.screenshot(path=str(bottom_target), full_page=False, animations="disabled", timeout=45000)
@@ -483,8 +523,8 @@ async def capture_viewport(browser, url: str, viewport_name: str, output_dir: Pa
             "mid_path": mid_target.name,
             "lower_path": lower_target.name,
             "bottom_path": bottom_target.name,
-            "lower_capture_scroll_px": int(lower_state.get("windowY") or lower_state.get("rootY") or 0),
-            "bottom_capture_scroll_px": int(bottom_state.get("windowY") or bottom_state.get("rootY") or 0),
+            "lower_capture_scroll_px": scroll_depth(lower_state),
+            "bottom_capture_scroll_px": scroll_depth(bottom_state),
             "page_flow": top_page_flow,
             "page_flow_analysis_status": top_page_flow.get("analysis_status", "complete"),
             "hero_media": top_page_flow.get("hero_media", {}),
