@@ -100,6 +100,11 @@ def script_audit_summary(candidate: dict) -> dict:
 
     http = checks.get("http_links_and_resources") or {}
     images = checks.get("broken_images") or {}
+    site_availability = checks.get("site_availability") or {
+        "status": "operating_or_unconfirmed",
+        "source": "loaded_homepage_title_and_visible_text",
+        "evidence": "No explicit parked-domain or expired-domain notice was recorded by the source audit.",
+    }
     lazy_loading = images.get("lazy_loading", {}) or {}
     image_classification = classify_broken_image_audit(images)
     image_request_failures = [
@@ -166,6 +171,7 @@ def script_audit_summary(candidate: dict) -> dict:
                 media["failed_resource_urls"] = matched_failures[:5]
 
     summary = {
+        "site_availability": site_availability,
         "status": checks.get("status", "not_run"),
         "automated_priority": candidate.get("automated_priority"),
         "website_opportunity_score": candidate.get("website_opportunity_score"),

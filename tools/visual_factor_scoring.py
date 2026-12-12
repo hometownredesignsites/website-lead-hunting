@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-ASSESSMENT_VERSION = "fixed-factors-v24"
+ASSESSMENT_VERSION = "fixed-factors-v25"
 
 FACTORS = {
     "hero_imagery": "Hero imagery",
@@ -574,6 +574,17 @@ def normalize_and_score(
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,
                 "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present,
                 "http_only_transport_status": http_status, "http_only_points": http_only_points}
+    availability = (audit or {}).get("site_availability") or {}
+    if availability.get("status") == "parked_or_expired":
+        return {"errors": [], "factors": normalized, "score": 0, "verdict": "pass",
+                "uncertain_factors": uncertain, "hero_media_status": hero_status,
+                "hero_media_absence_points": hero_absence_points, "hero_video_present": hero_video_present,
+                "http_only_transport_status": http_status, "http_only_points": http_only_points,
+                "site_availability_override": {
+                    "status": "parked_or_expired", "score": 0, "verdict": "pass",
+                    "source": availability.get("source"), "evidence": availability.get("evidence"),
+                    "policy": "Skip parked or expired domains as prospects, regardless of visual redesign cues.",
+                }}
     if uncertain:
         return {"errors": [], "factors": normalized, "score": None, "verdict": "uncertain",
                 "uncertain_factors": uncertain, "hero_media_status": hero_status,

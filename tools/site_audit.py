@@ -993,6 +993,7 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
         facts = await collect_dom_facts(page)
     except Exception as exc:
         return {"status": "unknown", "error": f"Could not inspect page DOM: {type(exc).__name__}: {exc}"[:300]}
+    availability = classify_site_availability(facts)
     loading_report = image_loading or {"complete": False, "sample_sufficient": False,
                                        "note": "Lazy-load pass was not recorded."}
     facts["image_loading"] = loading_report
@@ -1382,6 +1383,7 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
 
     result = {
         "status": "partial" if len(selected) > MAX_LINK_CHECKS or pending_images_outside_policy else "completed",
+        "site_availability": availability,
         "limits": {"max_link_checks": MAX_LINK_CHECKS, "max_lazy_images": MAX_LAZY_IMAGES,
                    "lazy_image_sample_minimum": MAX_LAZY_IMAGES,
                    "max_interactions": MAX_INTERACTIONS, "request_timeout_ms": REQUEST_TIMEOUT_MS},
@@ -1430,3 +1432,40 @@ async def run_site_checks(page, base_url: str, observer: PageObserver, public_ho
                                      "scope_note": "Static HTML review of up to three linked service, portfolio, about, or contact pages. Sparse pages or pages without static images receive a bounded Playwright DOM pass. Findings retain source page and evidence source. Redirected documents must remain same-site; browser requests to non-public hosts are blocked. No forms are submitted; homepage-only screenshots and interaction tests are unchanged."},
     }
     return _safe_payload(result)
+
+
+def classify_site_availability(facts: dict) -> dict:
+    """Identify explicit parked/expired-domain notices from the loaded homepage."""
+    title = " ".join(str(facts.get("title") or "").casefold().split())
+    text = " ".join(str(facts.get("visible_text") or "").casefold().split())
+    combined = f"{title} {text}"
+    expired_markers = (
+        "domain has expired", "this domain has expired", "domain name has expired",
+        "expired domain", "domain expiration notice", "domain expired",
+    )
+    parked_markers = (
+        "parked domain", "domain parking", "this domain is for sale", "domain is for sale",
+        "buy this domain", "purchase this domain", "backorder domain",
+    )
+    expired = next((marker for marker in expired_markers if marker in combined), None)
+    if expired is None:
+        expired_domain = re.search(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}\s+has expired\b", combined)
+        expired = expired_domain.group(0) if expired_domain else None
+    parked = next((marker for marker in parked_markers if marker in combined), None)
+    renewal_call_to_action = any(marker in combined for marker in (
+        "renew now", "renew this domain", "renew your domain", "domain renewal",
+    ))
+    if expired and (renewal_call_to_action or parked):
+        return {
+            "status": "parked_or_expired",
+            "source": "loaded_homepage_title_and_visible_text",
+            "evidence": f"Homepage explicitly identifies an expired domain ({expired}) and shows domain renewal or parking content.",
+        }
+    if parked and any(marker in combined for marker in ("related searches", "related search", "domain marketplace", "buy this domain")):
+        return {
+            "status": "parked_or_expired",
+            "source": "loaded_homepage_title_and_visible_text",
+            "evidence": f"Homepage explicitly presents a parked or for-sale domain ({parked}) with domain-marketplace content.",
+        }
+    return {"status": "operating_or_unconfirmed", "source": "loaded_homepage_title_and_visible_text",
+            "evidence": "No explicit parked-domain or expired-domain notice was confirmed in the loaded homepage text."}
